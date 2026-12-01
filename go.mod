@@ -11,7 +11,7 @@ require (
 	gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261126170042-cf3e52fa289d
 	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261123051406-ee0f525569db
 	gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261126170042-cf3e52fa289d
-	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261119082819-8781f3c5b786
+	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261130163355-9038aee76839
 	gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261119082819-8781f3c5b786
 )
 
