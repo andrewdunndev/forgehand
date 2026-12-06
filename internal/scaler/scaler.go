@@ -776,10 +776,10 @@ func (s *Scaler) fail(sl *slot, reason, cause string) {
 		return
 	}
 	s.failures++
+	// Matches the libvirt plugin's "no address" wording. The match only feeds a
+	// diagnostic Warn, so a substring is enough.
 	if strings.Contains(strings.ToLower(cause), noAddressCause) {
 		s.noAddress++
-	} else {
-		s.noAddress = 0
 	}
 	if s.cfg.OnSlotFailed != nil {
 		s.cfg.OnSlotFailed(reason)
@@ -790,7 +790,7 @@ func (s *Scaler) fail(sl *slot, reason, cause string) {
 	if s.failures >= breakerLimit && s.fatal == nil {
 		s.fatal = fmt.Errorf("%d consecutive slots failed, last: %s", s.failures, cause)
 		if s.noAddress == s.failures {
-			s.log.Warn("guests are getting no network address: a DHCP or network problem, not the plugin or the runner", "failures", s.failures)
+			s.log.Warn("guests are getting no network address: check the network (DHCP or lease) and the guest image (qemu-guest-agent)", "failures", s.failures)
 		}
 	}
 }

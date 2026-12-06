@@ -1755,18 +1755,19 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 }
 
 func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
+	noAddr := errors.New("connect info: guest has no address")
+	other := errors.New("ssh: handshake failed")
+	// A nil step is a slot that runs a job and settles, which resets the count.
 	for _, tc := range []struct {
 		name  string
-		cause func(i int) error
+		steps []error
 		want  bool
 	}{
-		{"all no address", func(int) error { return errors.New("connect info: guest has no address") }, true},
-		{"one other cause", func(i int) error {
-			if i == 3 {
-				return errors.New("ssh: handshake failed")
-			}
-			return errors.New("connect info: guest has no address")
-		}, false},
+		{"all no address", []error{noAddr, noAddr, noAddr, noAddr, noAddr}, true},
+		{"one other cause", []error{noAddr, noAddr, other, noAddr, noAddr}, false},
+		{"other cause first", []error{other, noAddr, noAddr, noAddr, noAddr}, false},
+		{"success resets the run", []error{noAddr, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
+		{"success after other cause", []error{other, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1777,11 +1778,20 @@ func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
 			go func() { exit <- r.s.Run(ctx) }()
 
 			r.assigned(1)
-			for i := 1; i <= breakerLimit; i++ {
-				name := fmt.Sprintf("vm-%d", i)
-				r.boot(name)
-				r.rn.get(name).exit <- result{err: tc.cause(i)}
-				r.wantState(name, Failed)
+			for i, cause := range tc.steps {
+				name := fmt.Sprintf("vm-%d", i+1)
+				if cause == nil {
+					r.busy(name)
+					r.scale(completed(name))
+					r.exit(name, 0)
+					r.wantState(name, Done)
+					r.assigned(1)
+					continue
+				} else {
+					r.boot(name)
+					r.rn.get(name).exit <- result{err: cause}
+					r.wantState(name, Failed)
+				}
 				r.advance(15 * time.Minute)
 			}
 			select {
