@@ -1753,3 +1753,48 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 		t.Errorf("cause not logged:\n%s", r.logged())
 	}
 }
+
+func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause func(i int) error
+		want  bool
+	}{
+		{"all no address", func(int) error { return errors.New("connect info: guest has no address") }, true},
+		{"one other cause", func(i int) error {
+			if i == 3 {
+				return errors.New("ssh: handshake failed")
+			}
+			return errors.New("connect info: guest has no address")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.s.tick = time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			exit := make(chan error, 1)
+			go func() { exit <- r.s.Run(ctx) }()
+
+			r.assigned(1)
+			for i := 1; i <= breakerLimit; i++ {
+				name := fmt.Sprintf("vm-%d", i)
+				r.boot(name)
+				r.rn.get(name).exit <- result{err: tc.cause(i)}
+				r.wantState(name, Failed)
+				r.advance(15 * time.Minute)
+			}
+			select {
+			case err := <-exit:
+				if err == nil {
+					t.Fatal("Run returned nil, want the breaker error")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Run did not return")
+			}
+			if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
+				t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
+			}
+		})
+	}
+}
