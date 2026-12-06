@@ -117,13 +117,9 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		return nil, err
 	}
 	gone := newDeletions()
-	group = removeOnHeartbeatFailure{InstanceGroup: group, log: opts.Logger, gone: gone}
-	var obs *observed
-	if opts.Metrics != nil {
-		if obs, err = newObserved(opts.Metrics, prometheus.Labels{"scaleset": opts.Name}); err != nil {
-			return nil, fmt.Errorf("registering metrics: %w", err)
-		}
-		group = observedGroup{InstanceGroup: group, o: obs}
+	group, obs, err := wrapGroup(group, opts, gone)
+	if err != nil {
+		return nil, err
 	}
 
 	log := opts.Logger
@@ -181,6 +177,21 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		return nil, fmt.Errorf("configuring taskscaler schedules: %w", err)
 	}
 	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone, guard: guard}, nil
+}
+
+// wrapGroup layers the daemon's behaviour over the plugin's group. The
+// heartbeat wrapper is outermost so the removal it makes passes through the
+// counting wrapper's Decrease.
+func wrapGroup(group provider.InstanceGroup, opts Options, gone *deletions) (provider.InstanceGroup, *observed, error) {
+	var obs *observed
+	if opts.Metrics != nil {
+		var err error
+		if obs, err = newObserved(opts.Metrics, prometheus.Labels{"scaleset": opts.Name}); err != nil {
+			return nil, nil, fmt.Errorf("registering metrics: %w", err)
+		}
+		group = observedGroup{InstanceGroup: group, o: obs}
+	}
+	return removeOnHeartbeatFailure{InstanceGroup: group, log: opts.Logger, gone: gone}, obs, nil
 }
 
 func (f *fleetImpl) Acquire(ctx context.Context, key string) (Instance, error) {
