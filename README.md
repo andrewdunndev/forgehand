@@ -42,6 +42,8 @@ configuration may still change in a minor release; the release notes say how.
   - POSIX `sh` and `setsid`
   - [actions/runner](https://github.com/actions/runner) unpacked at `runner.dir`, writable by `connector_config.username`
   - The runner's .NET runtime libraries, including `libssl.so.3`: on Fedora 45 and later that is `openssl3-libs`, not `openssl-libs`
+  - For GitHub `container:` jobs, a Docker-compatible CLI the job user can reach, for example `podman-docker` pointed at a rootful podman socket
+  - On SELinux hosts, a label containers can read (`container_file_t`) on the runner's work directory
   - SSH reachable from the host as `connector_config.username`; the plugin
     generates the key pair itself. Set `use_static_credentials = true` with
     `key_path` (read at start) to survive a daemon restart: the image must trust the matching public key, because nothing is seeded
@@ -157,6 +159,10 @@ cosign verify-blob forgehand-linux-amd64 --bundle forgehand-linux-amd64.bundle \
 - `SIGTERM` and `SIGINT` stop within `shutdown_timeout` seconds, running jobs
   included.
 - A crash (`SIGKILL`) leaves the VMs and their runners running; see Restart.
+
+When the failure breaker trips and every one of the failed slots reported no network
+address, forgehand also logs a warning to check the network (DHCP or lease) and the
+guest image (`qemu-guest-agent`).
 
 Under `Type=notify`, as the example unit sets, forgehand sends `READY=1` once every
 scale set holds a message session, and `STOPPING=1` when a drain, handoff or stop begins.

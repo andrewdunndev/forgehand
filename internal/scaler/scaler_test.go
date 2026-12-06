@@ -1753,3 +1753,58 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 		t.Errorf("cause not logged:\n%s", r.logged())
 	}
 }
+
+func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
+	noAddr := errors.New("connect info: guest has no address")
+	other := errors.New("ssh: handshake failed")
+	// A nil step is a slot that runs a job and settles, which resets the count.
+	for _, tc := range []struct {
+		name  string
+		steps []error
+		want  bool
+	}{
+		{"all no address", []error{noAddr, noAddr, noAddr, noAddr, noAddr}, true},
+		{"one other cause", []error{noAddr, noAddr, other, noAddr, noAddr}, false},
+		{"other cause first", []error{other, noAddr, noAddr, noAddr, noAddr}, false},
+		{"success resets the run", []error{noAddr, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
+		{"success after other cause", []error{other, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.s.tick = time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			exit := make(chan error, 1)
+			go func() { exit <- r.s.Run(ctx) }()
+
+			r.assigned(1)
+			for i, cause := range tc.steps {
+				name := fmt.Sprintf("vm-%d", i+1)
+				if cause == nil {
+					r.busy(name)
+					r.scale(completed(name))
+					r.exit(name, 0)
+					r.wantState(name, Done)
+					r.assigned(1)
+					continue
+				} else {
+					r.boot(name)
+					r.rn.get(name).exit <- result{err: cause}
+					r.wantState(name, Failed)
+				}
+				r.advance(15 * time.Minute)
+			}
+			select {
+			case err := <-exit:
+				if err == nil {
+					t.Fatal("Run returned nil, want the breaker error")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Run did not return")
+			}
+			if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
+				t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
+			}
+		})
+	}
+}

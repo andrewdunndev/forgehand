@@ -189,3 +189,23 @@ func TestDecreaseForgetsThePreparedGuest(t *testing.T) {
 		t.Errorf("preparedIDs = %v after the guest was removed, want none", obs.preparedIDs)
 	}
 }
+
+type failingHeartbeatGroup struct{ decreaseGroup }
+
+func (failingHeartbeatGroup) Heartbeat(context.Context, string) error { return errors.New("down") }
+
+func TestHeartbeatRemovalForgetsThePreparedGuest(t *testing.T) {
+	group, obs, err := wrapGroup(failingHeartbeatGroup{}, Options{Metrics: prometheus.NewRegistry(), Name: "set"}, newDeletions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs.prepared("i")
+	if err := group.Heartbeat(context.Background(), "i"); err == nil {
+		t.Fatal("heartbeat error swallowed")
+	}
+	obs.mu.Lock()
+	defer obs.mu.Unlock()
+	if len(obs.preparedIDs) != 0 {
+		t.Errorf("preparedIDs = %v after a failed heartbeat removed the guest, want none", obs.preparedIDs)
+	}
+}
