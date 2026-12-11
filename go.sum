@@ -118,8 +118,8 @@ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUm
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261210154539-68d71dd1b093 h1:TP5Lc6fFQeMxYcFUF5ej/ZrgJOnMHKV76r4KPR1AXE0=
 gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261210154539-68d71dd1b093/go.mod h1:y72+qo/LHrpbYAUb+T73iEERz27ReokkXh4jdqvtBmk=
-gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261202062547-64b660b2eb34 h1:Z5rYqcgJ/EgKfn5qS0GFo1i9O8LIRmLofjsFj/DSQJg=
-gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261202062547-64b660b2eb34/go.mod h1:OcdOyrLhMm/9fGD0HA4wXH4+arOfUGUh8G+xjeM5Smg=
+gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261210154415-9d256ee6a09b h1:COVKkxQ353ncMrKtd19kSddzNuUSuM2sYfpoBx9tBtw=
+gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261210154415-9d256ee6a09b/go.mod h1:wjMPI+CgMSQecTDnppnPZykn6gfd7kk1pU74jkE/mSA=
 gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261210154539-68d71dd1b093 h1:878mgfGk8+Q8HJz4QMk5XJkjaYMBNlqgiaZXbtXLusQ=
 gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261210154539-68d71dd1b093/go.mod h1:IskPn0vTJh87VlGFavIN43EmYAgafdz7AQI9bG3r45I=
 gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261209151429-f7c5b50f6cbf h1:olbZL0yYmTahyY6rkfbUFfbEG6l/2y5PQG3WRHvNjiM=
