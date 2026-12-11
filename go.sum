@@ -124,8 +124,8 @@ gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261210154539
 gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261210154539-68d71dd1b093/go.mod h1:IskPn0vTJh87VlGFavIN43EmYAgafdz7AQI9bG3r45I=
 gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261209151429-f7c5b50f6cbf h1:olbZL0yYmTahyY6rkfbUFfbEG6l/2y5PQG3WRHvNjiM=
 gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261209151429-f7c5b50f6cbf/go.mod h1:XMlBrTCHLVmFaWeb88tt1CfIKLG4MX3jYI7T1uHMMIE=
-gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261130163355-9038aee76839 h1:aZSC1OqxjHBUC4AI3327PrugToYVWqHrvJNGFAak5oE=
-gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261130163355-9038aee76839/go.mod h1:FAyvIzqOT2RasMLuSfM1/xC9lfbi2elolOtNVqzmkLQ=
+gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261209151429-f7c5b50f6cbf h1:jBV5nKQGQ5kt3BQ0BNTANE1lLNKR/xjvAGkItxTXpqk=
+gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261209151429-f7c5b50f6cbf/go.mod h1:FAyvIzqOT2RasMLuSfM1/xC9lfbi2elolOtNVqzmkLQ=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
 go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
 go.yaml.in/yaml/v2 v2.4.4 h1:tuyd0P+2Ont/d6e2rl3be67goVK4R6deVxCUX5vyPaQ=
