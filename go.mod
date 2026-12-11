@@ -9,7 +9,7 @@ require (
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/prometheus/client_golang v1.25.0
 	gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261210154539-68d71dd1b093
-	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261202062547-64b660b2eb34
+	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261210154415-9d256ee6a09b
 	gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261210154539-68d71dd1b093
 	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261209151429-f7c5b50f6cbf
 	gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261209151429-f7c5b50f6cbf
