@@ -54,6 +54,9 @@ instance_acquire_timeout = "15m"
 pool_name = "images"
 base_volume_name = "golden.qcow2"
 name_prefix = "forgehand-"
+# required: "bios" for a legacy BIOS base volume, or "efi" for a UEFI one, which
+# also needs nvram_template naming a qcow2 volume in pool_name.
+firmware = "bios"
 
 [scalesets.autoscaler.connector_config]
 protocol = "ssh"
@@ -87,6 +90,7 @@ idle_count = 0
 # pool_name = "images"
 # base_volume_name = "golden.qcow2"
 # name_prefix = "forgehand-tpm-"
+# firmware = "bios"
 # tpm = true
 #
 # [[scalesets]]
@@ -106,5 +110,6 @@ idle_count = 0
 # pool_name = "images"
 # base_volume_name = "golden.qcow2"
 # name_prefix = "forgehand-pci-"
+# firmware = "bios"
 # a passed-through device may keep state between jobs: serve trusted repositories only (see the plugin README)
 # pci_devices = ["0000:01:00.0"]
