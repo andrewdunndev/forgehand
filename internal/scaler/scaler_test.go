@@ -1359,6 +1359,8 @@ func TestAdoptedRunnerUnreachableIsReaped(t *testing.T) {
 	r.settledAdopting("vm-1")
 	r.follow("vm-1", result{err: fmt.Errorf("%w: guest unreachable", ErrLost)})
 	r.wantState("vm-1", Reaping)
+	// A poll skips a slot whose attempt is still in flight.
+	r.settledAdopting("vm-1")
 
 	r.api.SetRemoveErr(scaleset.JobStillRunningError)
 	r.scale(nil)
