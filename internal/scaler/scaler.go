@@ -80,7 +80,7 @@ type Config struct {
 	// a restored acquisition's. Empty means a random value.
 	Run string
 	// OnSlotFailed is called, under the scaler's lock, with the reason of each
-	// slot that fails toward the breaker.
+	// slot that fails.
 	OnSlotFailed func(reason string)
 }
 
@@ -149,6 +149,13 @@ func (s *Scaler) isDraining() bool {
 	return s.draining
 }
 
+// Err returns the error that tripped the failure breaker, or nil.
+func (s *Scaler) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fatal
+}
+
 // Scale applies one poll. AcquireJobs failing is the only error it returns:
 // the listener then leaves the message unacked and redelivers it, and nothing
 // else has been touched.
@@ -158,7 +165,7 @@ func (s *Scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		for _, j := range msg.JobAvailableMessages {
 			ids = append(ids, j.RunnerRequestID)
 		}
-		if len(ids) > 0 && !s.isDraining() {
+		if len(ids) > 0 && !s.isDraining() && s.Err() == nil {
 			if _, err := s.client.AcquireJobs(ctx, ids); err != nil {
 				return fmt.Errorf("acquiring jobs: %w", err)
 			}
@@ -190,22 +197,23 @@ func (s *Scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	return nil
 }
 
-// Run applies the timers until ctx ends. It returns the error that tripped
-// the failure breaker.
-func (s *Scaler) Run(ctx context.Context) error {
+// Run applies the timers until ctx ends. It calls tripped once, with the error
+// that tripped the failure breaker, and carries on: draining needs the timers.
+func (s *Scaler) Run(ctx context.Context, tripped func(error)) {
 	t := time.NewTicker(s.tick)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-t.C:
 			s.mu.Lock()
 			s.evaluate()
 			err := s.fatal
 			s.mu.Unlock()
-			if err != nil {
-				return err
+			if err != nil && tripped != nil {
+				tripped(err)
+				tripped = nil
 			}
 		}
 	}
@@ -301,7 +309,7 @@ func (s *Scaler) evaluate() {
 		switch sl.state {
 		case Acquiring:
 			if now.Sub(sl.since) >= s.cfg.InstanceAcquireTimeout {
-				s.fail(sl, "acquire_timeout", "no instance within instance_acquire_timeout: check the fleeting plugin and host capacity")
+				s.waitedOut(sl)
 			}
 		case Starting:
 			if !sl.timedOut && now.Sub(sl.since) >= s.cfg.ListenTimeout {
@@ -768,6 +776,23 @@ func (s *Scaler) settled() {
 	}
 }
 
+// waitedOut ends a slot that got no VM within instance_acquire_timeout.
+// Capacity is something to wait out: this neither counts toward the breaker nor
+// resets it, and the wait already was the backoff.
+func (s *Scaler) waitedOut(sl *slot) {
+	if s.terminate(sl, Failed) {
+		s.report(sl, "acquire_timeout", "no instance within instance_acquire_timeout: check the fleeting plugin and host capacity")
+	}
+}
+
+// report counts a failed slot by reason and logs its cause.
+func (s *Scaler) report(sl *slot, reason, cause string) {
+	if s.cfg.OnSlotFailed != nil {
+		s.cfg.OnSlotFailed(reason)
+	}
+	s.log.Error("slot failed", "slot", sl.key, "runner", sl.name, "cause", cause)
+}
+
 // fail ends a slot as FAILED and backs spawning off. The fifth failure in a
 // row trips the breaker. A slot that reached an instance may have minted a JIT
 // config, so its registration is removed on a best-effort basis.
@@ -781,10 +806,7 @@ func (s *Scaler) fail(sl *slot, reason, cause string) {
 	if strings.Contains(strings.ToLower(cause), noAddressCause) {
 		s.noAddress++
 	}
-	if s.cfg.OnSlotFailed != nil {
-		s.cfg.OnSlotFailed(reason)
-	}
-	s.log.Error("slot failed", "slot", sl.key, "runner", sl.name, "cause", cause)
+	s.report(sl, reason, cause)
 	s.removeRegistration(sl)
 	s.nextSpawn = s.now().Add(backoffBase << (s.failures - 1))
 	if s.failures >= breakerLimit && s.fatal == nil {

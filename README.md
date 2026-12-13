@@ -116,7 +116,7 @@ Keys whose defaults forgehand sets itself:
 |---|---|---|
 | `runner.listen_timeout` | `3m` | how long a started runner may take to start listening for a job |
 | `runner.idle_timeout` | `5m` | how long a listening runner waits for a job before its VM is released |
-| `autoscaler.instance_acquire_timeout` | `15m` | how long a job waits for a VM |
+| `autoscaler.instance_acquire_timeout` | `15m` | how long a slot waits for a VM before it is failed and replaced |
 | `shutdown_timeout` (top level) | `30` | seconds to drain on shutdown |
 
 The remaining `[scalesets.autoscaler]` timing keys (`update_interval`,
@@ -153,20 +153,36 @@ cosign verify-blob forgehand-linux-amd64 --bundle forgehand-linux-amd64.bundle \
   `SIGTERM` and `SIGINT` act; `SIGQUIT` and `SIGUSR1` are logged and ignored.
   To stop a handoff early, send SIGTERM (`systemctl --user kill --kill-whom=main -s SIGTERM forgehand`);
   that stops running jobs.
-  A tripped failure breaker during a handoff exits 1 and still leaves the VMs
-  of running jobs. `SIGUSR1` during startup is dropped: send it again once
-  every scale set has started. See Upgrade.
+  A failure breaker that trips during a handoff does not cut it short: the
+  daemon exits 1 and still leaves the VMs of running jobs. `SIGUSR1` during
+  startup is dropped: send it again once every scale set has started. See
+  Upgrade.
 - `SIGTERM` and `SIGINT` stop within `shutdown_timeout` seconds, running jobs
   included.
 - A crash (`SIGKILL`) leaves the VMs and their runners running; see Restart.
 
-When the failure breaker trips and every one of the failed slots reported no network
-address, forgehand also logs a warning to check the network (DHCP or lease) and the
-guest image (`qemu-guest-agent`).
-
 Under `Type=notify`, as the example unit sets, forgehand sends `READY=1` once every
 scale set holds a message session, and `STOPPING=1` when a drain, handoff or stop begins.
 Without `NOTIFY_SOCKET` it sends nothing.
+
+## Failure breaker
+
+Five failed slots in a row in one scale set trip its failure breaker; a finished
+job resets the count. Every scale set then drains as on `SIGQUIT`: no more jobs
+are acquired, idle runners are removed, running jobs finish, and the daemon exits
+1, which the example unit answers with a restart. A breaker that trips during a
+drain does not cut it short. In the example unit `TimeoutStopSec` bounds the
+drain. To end it early, send SIGTERM
+(`systemctl --user kill --kill-whom=main -s SIGTERM forgehand`); that stops
+running jobs. When every one of the failed slots reported no network address,
+forgehand also logs a warning to check the network (DHCP or lease) and the guest
+image (`qemu-guest-agent`).
+
+A slot that gets no VM within `instance_acquire_timeout` is logged and counted in
+the metrics, but not toward the breaker: a full host is waited out. So a provider
+that never produces a VM does not trip it, and the unit stays active. Alert on
+`forgehand_slot_failures_total{reason="acquire_timeout"}` and
+`forgehand_prepare_consecutive_failures`.
 
 ## Restart
 

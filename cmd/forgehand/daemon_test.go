@@ -553,7 +553,7 @@ func TestFiveRunnersExitingBeforeTheMarkerEndRunNamingTheCause(t *testing.T) {
 	if !strings.Contains(err.Error(), "5 consecutive slots failed") || !strings.Contains(err.Error(), `scaleset "example"`) {
 		t.Fatalf("error does not name the cause: %v", err)
 	}
-	if got := r.notified(); !slices.Contains(got, "STOPPING=1\nSTATUS=stopping") {
+	if got := r.notified(); !slices.Contains(got, "STOPPING=1\nSTATUS=draining after the failure breaker tripped") {
 		t.Errorf("notified %q, want STOPPING when the breaker trips", got)
 	}
 }
@@ -846,25 +846,151 @@ func TestOnlyTERMAndINTAreForcefulDuringADrainOrHandoff(t *testing.T) {
 	}
 }
 
-func TestBreakerTripDuringHandoffKeepsTheFleetAndDuringDrainStopsIt(t *testing.T) {
+// manualClock makes the daemon's time move only when later is called, an hour
+// at a time, which clears any spawn backoff.
+func (r *rig) manualClock() (later func()) {
+	var mu sync.Mutex
+	var clock time.Time
+	r.d.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(time.Hour)
+	}
+}
+
+// failSlots ends n runners before they listen, one after the other.
+func (r *rig) failSlots(n int, later func()) {
+	r.t.Helper()
+	for i := range n {
+		_, g := r.boot(fmt.Sprintf("bad-%d", i))
+		g.exit <- 1
+		r.wait("the failure", func() bool { return strings.Count(r.out.String(), "slot failed") > i })
+		later()
+	}
+}
+
+func (r *rig) complete(name string, g *guestRun) {
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: name, Result: "succeeded"}},
+	})
+	g.exit <- 0
+}
+
+func TestATrippedBreakerDrainsAndLeavesBusyJobsRunning(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forced=%v", forced), func(t *testing.T) {
+			r := newRig(t, testConfig(5))
+			later := r.manualClock()
+			r.api.Session.Info.Statistics = assigned(2)
+			r.start()
+			busy, job := r.boot("vm-job")
+			job.hooks.Listening()
+			job.hooks.RunningJob()
+
+			r.failSlots(5, later)
+			r.wait("STOPPING", func() bool {
+				return slices.ContainsFunc(r.notified(), func(s string) bool { return strings.HasPrefix(s, "STOPPING=1") })
+			})
+			if err, ok := r.result(300 * time.Millisecond); ok {
+				t.Fatalf("run returned (%v) while a job was running; released %v", err, r.fl.Released())
+			}
+			if slices.Contains(r.fl.Released(), busy) || r.fl.IsShutdown() {
+				t.Fatalf("busy VM deleted by the breaker: released %v, shutdown %v", r.fl.Released(), r.fl.IsShutdown())
+			}
+
+			if forced {
+				r.sigs <- syscall.SIGTERM
+			} else {
+				r.complete("vm-job", job)
+			}
+			err, ok := r.result(5 * time.Second)
+			if !ok || err == nil || !strings.Contains(err.Error(), "5 consecutive slots failed") {
+				t.Fatalf("run = %v (returned %v), want the breaker error", err, ok)
+			}
+			if !r.fl.IsShutdown() || !slices.Contains(r.fl.Released(), busy) {
+				t.Errorf("released %v, shutdown %v after the drain", r.fl.Released(), r.fl.IsShutdown())
+			}
+		})
+	}
+}
+
+func TestATrippedBreakerWaitsForTheBusyJobsOfOtherScaleSets(t *testing.T) {
+	cfg := testConfig(5)
+	other := cfg.ScaleSets[0]
+	other.Name, other.Labels = "other", []string{"self-hosted", "other"}
+	cfg.ScaleSets = append(cfg.ScaleSets, other)
+	r := newRig(t, cfg)
+	later := r.manualClock()
+
+	api, fl := github.NewFake(), fleet.NewFake(fleet.Options{})
+	g := &guest{api: api, run: map[string]*guestRun{}}
+	r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
+		if c.Name == "other" {
+			return api, nil
+		}
+		return r.api, nil
+	}
+	// Scale sets start one after the other, in config order.
+	fleets := []fleet.Fleet{r.fl, fl}
+	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+		f := fleets[0]
+		fleets = fleets[1:]
+		return f, nil
+	}
+	r.d.deps.newRunner = func(c config.ScaleSet, _ github.API, _ int, _ hclog.Logger) scaler.Runner {
+		if c.Name == "other" {
+			return g
+		}
+		return r.guest
+	}
+	api.Session.Info.Statistics = assigned(1)
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+
+	r.wait("the other set's Acquire", func() bool { return len(fl.Waiting()) == 1 })
+	busy := fl.Waiting()[0]
+	fl.Grant(busy, &fleet.FakeInstance{ID: "vm-job"})
+	r.wait("the job's runner", func() bool { return g.get("vm-job") != nil })
+	job := g.get("vm-job")
+	job.hooks.Listening()
+	job.hooks.RunningJob()
+
+	r.failSlots(5, later)
+	r.wait("STOPPING", func() bool {
+		return slices.ContainsFunc(r.notified(), func(s string) bool { return strings.HasPrefix(s, "STOPPING=1") })
+	})
+	if err, ok := r.result(300 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while another scale set ran a job", err)
+	}
+	if slices.Contains(fl.Released(), busy) || fl.IsShutdown() {
+		t.Fatalf("busy VM of another scale set deleted: released %v, shutdown %v", fl.Released(), fl.IsShutdown())
+	}
+
+	api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-job", Result: "succeeded"}},
+	})
+	job.exit <- 0
+	err, ok := r.result(5 * time.Second)
+	if !ok || err == nil || !strings.Contains(err.Error(), `scaleset "example"`) || strings.Contains(err.Error(), `scaleset "other"`) {
+		t.Fatalf("run = %v (returned %v), want the breaker error of the set that tripped", err, ok)
+	}
+}
+
+func TestABreakerTripDuringADrainOrHandoffLetsItFinish(t *testing.T) {
 	var want string
 	for _, handoff := range []bool{true, false} {
 		t.Setenv("STATE_DIRECTORY", t.TempDir())
 		cfg := testConfig(1)
 		cfg.ScaleSets[0].Autoscaler.ConnectorConfig.UseStaticCredentials = true
 		r := newRig(t, cfg)
-		var mu sync.Mutex
-		var clock time.Time
-		r.d.now = func() time.Time {
-			mu.Lock()
-			defer mu.Unlock()
-			return clock
-		}
-		later := func() {
-			mu.Lock()
-			defer mu.Unlock()
-			clock = clock.Add(time.Hour)
-		}
+		later := r.manualClock()
 		r.api.Session.Info.Statistics = assigned(2)
 		r.start()
 
@@ -876,8 +1002,10 @@ func TestBreakerTripDuringHandoffKeepsTheFleetAndDuringDrainStopsIt(t *testing.T
 			r.wait("the failures", func() bool { return strings.Count(r.out.String(), "slot failed") >= 2*(i+1) })
 			later()
 		}
-		_, last := r.boot("vm-last-a")
-		r.boot("vm-last-b")
+		_, last := r.boot("vm-last")
+		busy, job := r.boot("vm-job")
+		job.hooks.Listening()
+		job.hooks.RunningJob()
 		if handoff {
 			r.sigs <- syscall.SIGUSR1
 		} else {
@@ -887,6 +1015,16 @@ func TestBreakerTripDuringHandoffKeepsTheFleetAndDuringDrainStopsIt(t *testing.T
 			return strings.Contains(r.out.String(), "signal received")
 		})
 		last.exit <- 1
+		if !handoff {
+			// The trip is reported within a tick of one second.
+			if err, ok := r.result(1500 * time.Millisecond); ok {
+				t.Fatalf("run returned (%v): the trip cut the drain short", err)
+			}
+			if slices.Contains(r.fl.Released(), busy) {
+				t.Fatal("busy VM deleted by a trip during a drain")
+			}
+			r.complete("vm-job", job)
+		}
 		err, ok := r.result(5 * time.Second)
 		if !ok || err == nil || !strings.Contains(err.Error(), "5 consecutive slots failed") {
 			t.Fatalf("handoff=%v: run = %v (returned %v), want the breaker error", handoff, err, ok)
