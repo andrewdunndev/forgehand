@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -365,6 +366,110 @@ func TestFailedStartOfALaterScaleSetWaitsForRunningJobs(t *testing.T) {
 	}
 	if !r.fl.IsShutdown() {
 		t.Error("fleet not shut down after the drain")
+	}
+}
+
+// sdkLookup answers the scale set lookup through the SDK's own client.
+type sdkLookup struct {
+	*github.Fake
+	client *scaleset.Client
+}
+
+func (a sdkLookup) GetRunnerScaleSet(ctx context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
+	return a.client.GetRunnerScaleSet(ctx, groupID, name)
+}
+
+// answering returns a rig whose GitHub answers the nth request with status(n),
+// and the count of requests.
+func answering(t *testing.T, status func(n int32) int) (*rig, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status(requests.Add(1)))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
+		GitHubConfigURL:     srv.URL + "/example/Example",
+		PersonalAccessToken: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, testConfig(1))
+	r.d.deps.newAPI = func(config.ScaleSet) (github.API, error) { return sdkLookup{r.api, client}, nil }
+	return r, &requests
+}
+
+func TestStartRetriesOnlyWhatCanClear(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status func(n int32) int
+		want   int32
+	}{
+		{"outage", func(n int32) int {
+			if n <= startRetries {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusUnauthorized
+		}, startRetries + 1},
+		{"bad credentials", func(int32) int { return http.StatusUnauthorized }, 1},
+		{"missing permission", func(int32) int { return http.StatusForbidden }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, requests := answering(t, c.status)
+			r.start()
+			if err, ok := r.result(30 * time.Second); !ok || err == nil {
+				t.Fatalf("run = %v (returned %v)", err, ok)
+			}
+			if got := requests.Load(); got != c.want {
+				t.Errorf("%d requests, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestSIGTERMEndsAStartupRetry(t *testing.T) {
+	r, requests := answering(t, func(int32) int { return http.StatusServiceUnavailable })
+	r.d.reconnectMin, r.d.reconnectMax = time.Hour, time.Hour
+	r.start()
+	r.wait("the first request", func() bool { return requests.Load() > 0 })
+
+	r.sigs <- syscall.SIGTERM
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+}
+
+func TestSIGQUITWhileALaterScaleSetStartsWaitsForRunningJobs(t *testing.T) {
+	cfg := testConfig(5)
+	second := cfg.ScaleSets[0]
+	second.Name = "second"
+	cfg.ScaleSets = append(cfg.ScaleSets, second)
+	r := newRig(t, cfg)
+	r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
+		if c.Name == "second" {
+			return hangingAPI{r.api}, nil
+		}
+		return r.api, nil
+	}
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	_, a := r.boot("vm-a")
+	a.hooks.Listening()
+	a.hooks.RunningJob()
+
+	r.sigs <- syscall.SIGQUIT
+	if err, ok := r.result(200 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while a job was running", err)
+	}
+
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-a", Result: "succeeded"}},
+	})
+	a.exit <- 0
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)", err, ok)
 	}
 }
 

@@ -28,9 +28,12 @@ import (
 )
 
 const (
-	reconnectMin  = 5 * time.Second
-	reconnectMax  = 60 * time.Second
-	closeTimeout  = 10 * time.Second
+	reconnectMin = 5 * time.Second
+	reconnectMax = 60 * time.Second
+	closeTimeout = 10 * time.Second
+	// startRetries lasts over four minutes between the reconnect delays, so
+	// failing starts do not reach the example unit's start limit.
+	startRetries  = 7
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
 )
@@ -122,13 +125,26 @@ type unit struct {
 	connectOnce sync.Once
 }
 
-func (d *daemon) start(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer) (*unit, error) {
+// start brings one scale set up. lookup bounds only the scale set lookup; the
+// unit itself lives on ctx.
+func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics prometheus.Registerer) (*unit, error) {
 	log := d.log.With("scaleset", cfg.Name)
 	api, err := d.deps.newAPI(cfg)
 	if err != nil {
 		return nil, err
 	}
-	set, err := github.EnsureScaleSet(ctx, api, cfg.Name, cfg.Labels)
+	// A short GitHub or DNS outage must not leave the unit failed. The SDK
+	// retries only what can clear by itself, so a bad key or config still
+	// fails at once.
+	lookup = scaleset.WithRequestRetry(lookup, func(c *scaleset.RetryConfig) {
+		c.Max, c.WaitMin, c.WaitMax = startRetries, d.reconnectMin, d.reconnectMax
+		c.Backoff = func(waitMin, waitMax time.Duration, attempt int, resp *http.Response) time.Duration {
+			wait := scaleset.DefaultBackoff(waitMin, waitMax, attempt, resp)
+			log.Warn("GitHub request failed during startup, retrying", "in", wait)
+			return wait
+		}
+	})
+	set, err := github.EnsureScaleSet(lookup, api, cfg.Name, cfg.Labels)
 	if err != nil {
 		return nil, err
 	}
@@ -261,14 +277,23 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	var units []*unit
 	fatal := make(chan error, len(d.cfg.ScaleSets))
 	for _, s := range d.cfg.ScaleSets {
-		u, interrupted, err := d.starting(ctx, s, metrics, sigs, cancel)
+		u, interrupted, err := d.starting(ctx, s, metrics, sigs)
 		if interrupted != nil {
 			d.log.Info("signal received during startup", "signal", interrupted)
-			d.announceStopping("stopping")
+			if interrupted == syscall.SIGQUIT {
+				d.announceStopping("draining")
+				_, err = d.drain(units, sigs, fatal, false)
+			} else {
+				d.announceStopping("stopping")
+				err = nil
+			}
 			if u != nil {
 				units = append(units, u)
 			}
-			return d.stop(units, cancel)
+			if stopErr := d.stop(units, cancel); err == nil {
+				err = stopErr
+			}
+			return err
 		}
 		if err != nil {
 			err = fmt.Errorf("scaleset %q: %w", s.Name, err)
@@ -370,17 +395,20 @@ func (d *daemon) notifyState(stopping bool, status string) {
 	}
 }
 
-// starting runs start while watching for a signal. A signal cancels the start
-// and waits up to shutdown_timeout for it to return. A start that returns
-// later has its fleet shut down.
-func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal, cancel context.CancelFunc) (*unit, os.Signal, error) {
+// starting runs start while watching for a signal. A signal cancels the scale
+// set lookup, leaving the scale sets already serving as they are, and waits up
+// to shutdown_timeout for start to return. A start that returns later has its
+// fleet shut down.
+func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal) (*unit, os.Signal, error) {
+	lookup, stopLookup := context.WithCancel(ctx)
+	defer stopLookup()
 	type result struct {
 		u   *unit
 		err error
 	}
 	res := make(chan result, 1)
 	go func() {
-		u, err := d.start(ctx, cfg, metrics)
+		u, err := d.start(ctx, lookup, cfg, metrics)
 		res <- result{u, err}
 	}()
 	for {
@@ -392,7 +420,7 @@ func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prom
 				d.log.Error("ignoring SIGUSR1 during startup; send it again once every scale set has started")
 				continue
 			}
-			cancel()
+			stopLookup()
 			select {
 			case r := <-res:
 				return r.u, sig, nil
