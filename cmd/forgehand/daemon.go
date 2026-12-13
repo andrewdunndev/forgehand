@@ -236,10 +236,10 @@ func (u *unit) listenOnce(ctx context.Context) error {
 	return l.Run(ctx, u.scaler)
 }
 
-// run serves every scale set until a signal arrives or a scale set's failure
-// breaker trips. SIGQUIT and a tripped breaker drain: idle runners go, running
-// jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
-// included.
+// run serves every scale set until a signal arrives, a scale set's failure
+// breaker trips or one fails to start. SIGQUIT, a tripped breaker and a failed
+// start drain: idle runners go, running jobs finish. SIGTERM and SIGINT stop
+// within shutdown_timeout, running jobs included.
 func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	if os.Getenv("STATE_DIRECTORY") == "" {
 		for _, s := range d.cfg.ScaleSets {
@@ -271,10 +271,16 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 			return d.stop(units, cancel)
 		}
 		if err != nil {
+			err = fmt.Errorf("scaleset %q: %w", s.Name, err)
+			// Scale sets already serving may hold running jobs.
+			d.log.Error("start failed, draining", "error", err)
+			d.announceStopping("draining after a scale set failed to start")
+			// The start failure is the exit error however the drain ends.
+			_, _ = d.drain(units, sigs, fatal, false)
 			if stopErr := d.stop(units, cancel); stopErr != nil {
 				d.log.Warn("stopping after a failed start", "error", stopErr)
 			}
-			return fmt.Errorf("scaleset %q: %w", s.Name, err)
+			return err
 		}
 		units = append(units, u)
 		go u.listen(ctx)

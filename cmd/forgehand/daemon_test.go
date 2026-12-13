@@ -316,6 +316,58 @@ func TestSIGQUITRemovesIdleRunnerAtOnceAndWaitsForBusy(t *testing.T) {
 	}
 }
 
+// gatedAPI holds back the scale set lookup until the gate is closed.
+type gatedAPI struct {
+	*github.Fake
+	gate chan struct{}
+}
+
+func (a gatedAPI) GetRunnerScaleSet(ctx context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
+	<-a.gate
+	return a.Fake.GetRunnerScaleSet(ctx, groupID, name)
+}
+
+func TestFailedStartOfALaterScaleSetWaitsForRunningJobs(t *testing.T) {
+	cfg := testConfig(5)
+	second := cfg.ScaleSets[0]
+	second.Name = "second"
+	cfg.ScaleSets = append(cfg.ScaleSets, second)
+	r := newRig(t, cfg)
+	r.api.Sets["second"] = &scaleset.RunnerScaleSet{ID: 9, Name: "second", Labels: []scaleset.Label{{Name: "other"}}}
+	gate := make(chan struct{})
+	r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
+		if c.Name == "second" {
+			return gatedAPI{r.api, gate}, nil
+		}
+		return r.api, nil
+	}
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	_, a := r.boot("vm-a")
+	a.hooks.Listening()
+	a.hooks.RunningJob()
+
+	close(gate)
+	if err, ok := r.result(200 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while a job was running", err)
+	}
+	if released := r.fl.Released(); len(released) != 0 {
+		t.Fatalf("released %v while its job was running", released)
+	}
+
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-a", Result: "succeeded"}},
+	})
+	a.exit <- 0
+	if err, ok := r.result(3 * time.Second); !ok || !errors.Is(err, github.ErrLabelDrift) {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+	if !r.fl.IsShutdown() {
+		t.Error("fleet not shut down after the drain")
+	}
+}
+
 func TestSIGTERMStopsInsideShutdownTimeoutAndKillsJobs(t *testing.T) {
 	r := newRig(t, testConfig(1))
 	stuck := &stuckFleet{Fake: r.fl, release: make(chan struct{})}
