@@ -475,6 +475,35 @@ func TestSIGQUITWhileALaterScaleSetStartsWaitsForRunningJobs(t *testing.T) {
 	}
 }
 
+func TestSIGQUITAsAScaleSetStartsWaitsForAdoptedJobs(t *testing.T) {
+	r := newRig(t, testConfig(1))
+	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
+	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
+	entered, gate := make(chan struct{}), make(chan struct{})
+	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+		close(entered)
+		<-gate
+		return r.fl, nil
+	}
+	r.start()
+	<-entered
+	r.sigs <- syscall.SIGQUIT
+	r.wait("the signal to be taken", func() bool { return len(r.sigs) == 0 })
+	close(gate)
+
+	if err, ok := r.result(300 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while an adopted job was running", err)
+	}
+	if released := r.fl.Released(); len(released) != 0 || r.fl.IsShutdown() {
+		t.Fatalf("adopted busy VM deleted: released %v, shutdown %v", released, r.fl.IsShutdown())
+	}
+	r.sigs <- syscall.SIGTERM
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+}
+
 func TestSIGTERMStopsInsideShutdownTimeoutAndKillsJobs(t *testing.T) {
 	r := newRig(t, testConfig(1))
 	stuck := &stuckFleet{Fake: r.fl, release: make(chan struct{})}
@@ -548,6 +577,30 @@ func TestFleetStartedAfterShutdownTimeoutIsShutDown(t *testing.T) {
 	}
 	close(gate)
 	r.wait("the late fleet to be shut down", r.fl.IsShutdown)
+}
+
+func TestFleetStartedLateAfterSIGQUITIsLeftAlone(t *testing.T) {
+	r := newRig(t, testConfig(1))
+	entered, gate, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+		close(entered)
+		<-gate
+		defer close(returned)
+		return r.fl, nil
+	}
+	r.start()
+	<-entered
+
+	r.sigs <- syscall.SIGQUIT
+	if err, ok := r.result(5 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
+	}
+	close(gate)
+	<-returned
+	time.Sleep(100 * time.Millisecond)
+	if r.fl.IsShutdown() {
+		t.Error("late fleet shut down, which deletes the VMs it adopted")
+	}
 }
 
 func TestListenerReconnectsWithTheSameOwner(t *testing.T) {

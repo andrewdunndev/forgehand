@@ -280,6 +280,13 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	fatal := make(chan error, len(d.cfg.ScaleSets))
 	for _, s := range d.cfg.ScaleSets {
 		u, interrupted, err := d.starting(ctx, s, metrics, sigs)
+		// A scale set that started serves even as a signal arrives: its fleet
+		// may hold adopted VMs with running jobs, which a drain must wait for.
+		if u != nil {
+			units = append(units, u)
+			go u.listen(ctx)
+			go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
+		}
 		if interrupted != nil {
 			d.log.Info("signal received during startup", "signal", interrupted)
 			if interrupted == syscall.SIGQUIT {
@@ -288,9 +295,6 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 			} else {
 				d.announceStopping("stopping")
 				err = nil
-			}
-			if u != nil {
-				units = append(units, u)
 			}
 			if stopErr := d.stop(units, cancel); err == nil {
 				err = stopErr
@@ -309,9 +313,6 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 			}
 			return err
 		}
-		units = append(units, u)
-		go u.listen(ctx)
-		go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
 	}
 
 	go d.announceReady(ctx, slices.Clone(units))
@@ -400,7 +401,8 @@ func (d *daemon) notifyState(stopping bool, status string) {
 // starting runs start while watching for a signal. A signal cancels the scale
 // set lookup, leaving the scale sets already serving as they are, and waits up
 // to shutdown_timeout for start to return. A start that returns later has its
-// fleet shut down.
+// fleet shut down, except after SIGQUIT: that would delete adopted VMs with
+// running jobs.
 func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal) (*unit, os.Signal, error) {
 	lookup, stopLookup := context.WithCancel(ctx)
 	defer stopLookup()
@@ -428,7 +430,7 @@ func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prom
 				return r.u, sig, nil
 			case <-time.After(d.cfg.ShutdownDuration()):
 				go func() {
-					if late := <-res; late.u != nil {
+					if late := <-res; late.u != nil && sig != syscall.SIGQUIT {
 						ctx, stop := context.WithTimeout(context.Background(), d.cfg.ShutdownDuration())
 						defer stop()
 						late.u.fleet.Shutdown(ctx)
