@@ -480,6 +480,14 @@ func TestSIGQUITAsAScaleSetStartsWaitsForAdoptedJobs(t *testing.T) {
 	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
 	r.api.SetRemoveErr(scaleset.JobStillRunningError)
 	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
+	var late atomic.Bool
+	began := time.Now()
+	r.d.now = func() time.Time {
+		if late.Load() {
+			return began.Add(time.Hour)
+		}
+		return began
+	}
 	entered, gate := make(chan struct{}), make(chan struct{})
 	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
 		close(entered)
@@ -498,9 +506,16 @@ func TestSIGQUITAsAScaleSetStartsWaitsForAdoptedJobs(t *testing.T) {
 	if released := r.fl.Released(); len(released) != 0 || r.fl.IsShutdown() {
 		t.Fatalf("adopted busy VM deleted: released %v, shutdown %v", released, r.fl.IsShutdown())
 	}
-	r.sigs <- syscall.SIGTERM
+	// Only a served unit hears the job end and settles it, which ends the
+	// drain without a further signal.
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-1", Result: "succeeded"}},
+	})
+	r.wait("the job to end", func() bool { return strings.Contains(r.out.String(), "job completed") })
+	late.Store(true)
 	if err, ok := r.result(3 * time.Second); !ok || err != nil {
-		t.Fatalf("run = %v (returned %v)", err, ok)
+		t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
 	}
 }
 
