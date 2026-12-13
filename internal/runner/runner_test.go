@@ -196,6 +196,12 @@ func TestLineWriterSplitsAnOverlongLine(t *testing.T) {
 	if want := []int{lineLimit, lineLimit, 32 << 10, len(markerListening)}; !slices.Equal(got, want) {
 		t.Errorf("line lengths = %v, want %v", got, want)
 	}
+
+	lines = nil
+	_, _ = w.Write([]byte(strings.Repeat("y", lineLimit+1) + "\n"))
+	if len(lines) != 2 || len(lines[0]) != lineLimit || lines[1] != "y" {
+		t.Errorf("%d lines for an overlong line in one write, want it split", len(lines))
+	}
 }
 
 func TestExitStatusIsTheRunnerExitCode(t *testing.T) {
