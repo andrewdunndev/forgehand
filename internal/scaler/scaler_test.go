@@ -840,14 +840,24 @@ func TestAcquireTimeoutsAloneNeverTripTheBreaker(t *testing.T) {
 func TestAcquireTimeoutNeitherCountsTowardNorResetsTheBreaker(t *testing.T) {
 	r := newRig(t)
 	r.assigned(1)
+	// A cancelled slot's Acquire may linger, and boot grants the oldest.
+	onlyWaiting := func(seq int) {
+		t.Helper()
+		key := fmt.Sprintf("slot-%d", seq)
+		r.waitFor("only the Acquire of "+key, func() bool { return slices.Equal(r.fl.Waiting(), []string{key}) })
+	}
 	for i := 1; i <= breakerLimit; i++ {
 		name := fmt.Sprintf("vm-%d", i)
 		r.boot(name)
 		r.exit(name, 1)
 		r.wantState(name, Failed)
-		r.advance(15 * time.Minute)
-		r.waitFor("a blocked Acquire", func() bool { return i == breakerLimit || len(r.fl.Waiting()) == 1 })
-		r.advance(15 * time.Minute)
+		if i == breakerLimit {
+			break
+		}
+		r.advance(15 * time.Minute) // past the backoff
+		onlyWaiting(2 * i)
+		r.advance(15 * time.Minute) // past the acquire timeout
+		onlyWaiting(2*i + 1)
 	}
 	if err := r.s.Err(); err == nil || !strings.Contains(err.Error(), "5 consecutive slots failed") {
 		t.Fatalf("Err = %v, want the five runner exits to trip", err)

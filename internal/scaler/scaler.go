@@ -806,9 +806,9 @@ func (s *Scaler) fail(sl *slot, reason, cause string) {
 	if strings.Contains(strings.ToLower(cause), noAddressCause) {
 		s.noAddress++
 	}
+	s.nextSpawn = s.now().Add(backoffBase << (s.failures - 1))
 	s.report(sl, reason, cause)
 	s.removeRegistration(sl)
-	s.nextSpawn = s.now().Add(backoffBase << (s.failures - 1))
 	if s.failures >= breakerLimit && s.fatal == nil {
 		s.fatal = fmt.Errorf("%d consecutive slots failed, last: %s", s.failures, cause)
 		if s.noAddress == s.failures {
