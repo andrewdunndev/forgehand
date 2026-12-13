@@ -183,7 +183,7 @@ func slotFailures(reg prometheus.Registerer, scaleset string) (func(string), err
 	}
 	c := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name:        "forgehand_slot_failures_total",
-		Help:        "Slots that failed toward the breaker, by reason",
+		Help:        "Slots that failed, by reason",
 		ConstLabels: prometheus.Labels{"scaleset": scaleset},
 	}, []string{"reason"})
 	if err := reg.Register(c); err != nil {
@@ -237,8 +237,9 @@ func (u *unit) listenOnce(ctx context.Context) error {
 }
 
 // run serves every scale set until a signal arrives or a scale set's failure
-// breaker trips. SIGQUIT drains: idle runners go, running jobs finish. SIGTERM
-// and SIGINT stop within shutdown_timeout, running jobs included.
+// breaker trips. SIGQUIT and a tripped breaker drain: idle runners go, running
+// jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
+// included.
 func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	if os.Getenv("STATE_DIRECTORY") == "" {
 		for _, s := range d.cfg.ScaleSets {
@@ -277,11 +278,7 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		}
 		units = append(units, u)
 		go u.listen(ctx)
-		go func() {
-			if err := u.scaler.Run(ctx); err != nil {
-				fatal <- fmt.Errorf("scaleset %q: %w", u.name, err)
-			}
-		}()
+		go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
 	}
 
 	go d.announceReady(ctx, slices.Clone(units))
@@ -291,8 +288,10 @@ wait:
 	for {
 		select {
 		case err = <-fatal:
-			d.log.Error("stopping", "error", err)
-			d.announceStopping("stopping")
+			d.log.Error("failure breaker tripped, draining", "error", err)
+			d.announceStopping("draining after the failure breaker tripped")
+			// Every tripped scale set is in the exit error however the drain ends.
+			_, err = d.drain(units, sigs, fatal, false)
 			break wait
 		case sig := <-sigs:
 			d.log.Info("signal received", "signal", sig)
@@ -438,8 +437,9 @@ func (d *daemon) canHandOff() bool {
 }
 
 // drain returns once every scale set has no runner left, or with a handoff
-// none but busy ones. A tripped breaker ends it with its error, and SIGTERM or
-// SIGINT with forced set. SIGQUIT and SIGUSR1 are logged and ignored.
+// none but busy ones. A breaker that trips meanwhile does not cut it short; err
+// reports every tripped one. SIGTERM or SIGINT end it with forced set. SIGQUIT
+// and SIGUSR1 are logged and ignored.
 func (d *daemon) drain(units []*unit, sigs <-chan os.Signal, fatal <-chan error, handoff bool) (forced bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -465,18 +465,34 @@ func (d *daemon) drain(units []*unit, sigs <-chan os.Signal, fatal <-chan error,
 	for {
 		select {
 		case <-done:
-			return false, nil
+			return false, breakerErr(units)
 		case err := <-fatal:
-			d.log.Error("stopping", "error", err)
-			return false, err
+			d.log.Error("failure breaker tripped, finishing the "+mode, "error", err)
 		case sig := <-sigs:
 			if sig == syscall.SIGTERM || sig == syscall.SIGINT {
 				d.log.Warn("forceful signal during drain", "signal", sig)
-				return true, nil
+				return true, breakerErr(units)
 			}
 			d.log.Info(mode + " in progress; ignoring " + sigName(sig))
 		}
 	}
+}
+
+// wrap names the scale set an error came from.
+func (u *unit) wrap(err error) error {
+	return fmt.Errorf("scaleset %q: %w", u.name, err)
+}
+
+// breakerErr returns the errors of the scale sets whose failure breaker has
+// tripped, or nil.
+func breakerErr(units []*unit) error {
+	var errs []error
+	for _, u := range units {
+		if err := u.scaler.Err(); err != nil {
+			errs = append(errs, u.wrap(err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // stop cancels every slot, shuts the fleets down alongside and waits for the

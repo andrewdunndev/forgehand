@@ -814,8 +814,54 @@ func TestAcquireTimeoutFailsSlot(t *testing.T) {
 	if got := r.stateOf("slot-1"); got != Failed {
 		t.Fatalf("slot is %s, want FAILED", got)
 	}
-	r.waitFor("Acquire to be cancelled", func() bool { return len(r.fl.Waiting()) == 0 })
+	r.waitFor("only the replacement's Acquire", func() bool { return slices.Equal(r.fl.Waiting(), []string{"slot-2"}) })
 	wantReasons(t, r, "acquire_timeout")
+}
+
+func TestAcquireTimeoutsAloneNeverTripTheBreaker(t *testing.T) {
+	r := newRig(t)
+	r.assigned(1)
+	for i := 1; i <= 2*breakerLimit; i++ {
+		want := []string{fmt.Sprintf("slot-%d", i)}
+		r.waitFor("the Acquire of "+want[0], func() bool { return slices.Equal(r.fl.Waiting(), want) })
+		r.advance(15 * time.Minute)
+		r.s.mu.Lock()
+		failures, fatal := r.s.failures, r.s.fatal
+		r.s.mu.Unlock()
+		if failures != 0 || fatal != nil {
+			t.Fatalf("after timeout %d: failures = %d, fatal = %v, want neither", i, failures, fatal)
+		}
+	}
+	if got := r.reasons.list(); len(got) != 2*breakerLimit || slices.ContainsFunc(got, func(s string) bool { return s != "acquire_timeout" }) {
+		t.Fatalf("failure reasons = %v, want every timeout counted in the metrics", got)
+	}
+}
+
+func TestAcquireTimeoutNeitherCountsTowardNorResetsTheBreaker(t *testing.T) {
+	r := newRig(t)
+	r.assigned(1)
+	// A cancelled slot's Acquire may linger, and boot grants the oldest.
+	onlyWaiting := func(seq int) {
+		t.Helper()
+		key := fmt.Sprintf("slot-%d", seq)
+		r.waitFor("only the Acquire of "+key, func() bool { return slices.Equal(r.fl.Waiting(), []string{key}) })
+	}
+	for i := 1; i <= breakerLimit; i++ {
+		name := fmt.Sprintf("vm-%d", i)
+		r.boot(name)
+		r.exit(name, 1)
+		r.wantState(name, Failed)
+		if i == breakerLimit {
+			break
+		}
+		r.advance(15 * time.Minute) // past the backoff
+		onlyWaiting(2 * i)
+		r.advance(15 * time.Minute) // past the acquire timeout
+		onlyWaiting(2*i + 1)
+	}
+	if err := r.s.Err(); err == nil || !strings.Contains(err.Error(), "5 consecutive slots failed") {
+		t.Fatalf("Err = %v, want the five runner exits to trip", err)
+	}
 }
 
 func wantReasons(t *testing.T, r *rig, want ...string) {
@@ -859,13 +905,79 @@ func TestFailureBackoffDoublesAndDoneOutOfBusyResets(t *testing.T) {
 	}
 }
 
-func TestFiveFailuresInARowStopSpawningAndReturnTheCause(t *testing.T) {
-	r := newRig(t)
+// run starts Run with a short tick and returns what the breaker reports. stop
+// ends Run and waits for it.
+func (r *rig) run() (tripped <-chan error, stop func()) {
 	r.s.tick = time.Millisecond
+	ch := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	exit := make(chan error, 1)
-	go func() { exit <- r.s.Run(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.s.Run(ctx, func(err error) { ch <- err })
+	}()
+	stop = func() {
+		cancel()
+		<-done
+	}
+	r.t.Cleanup(stop)
+	return ch, stop
+}
+
+func TestATrippedBreakerKeepsTheTimersRunning(t *testing.T) {
+	r := newRig(t)
+	tripped, _ := r.run()
+	r.assigned(2)
+	r.busy("job")
+	for i := 1; i <= breakerLimit; i++ {
+		name := fmt.Sprintf("vm-%d", i)
+		r.boot(name)
+		r.exit(name, 9)
+		r.wantState(name, Failed)
+		r.advance(15 * time.Minute)
+	}
+	select {
+	case err := <-tripped:
+		if !strings.Contains(err.Error(), "exit code 9") {
+			t.Fatalf("tripped with %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the breaker did not trip")
+	}
+
+	// Only the completion grace ends this slot, and only a timer applies it.
+	r.exit("job", 0)
+	r.waitFor("the exit", func() bool {
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		return r.s.find("job").exited
+	})
+	r.clk.advance(completionGrace)
+	r.wantState("job", Done)
+}
+
+func TestATrippedBreakerStopsAcquiringJobs(t *testing.T) {
+	r := newRig(t)
+	r.assigned(1)
+	for i := 1; i <= breakerLimit; i++ {
+		name := fmt.Sprintf("vm-%d", i)
+		r.boot(name)
+		r.exit(name, 9)
+		r.wantState(name, Failed)
+		r.advance(15 * time.Minute)
+	}
+	r.scale(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 7}}},
+	})
+	if len(r.session.Acquired) != 0 {
+		t.Fatalf("AcquireJobs called with a tripped breaker: %v", r.session.Acquired)
+	}
+}
+
+func TestFiveFailuresInARowStopSpawningAndReportTheCause(t *testing.T) {
+	r := newRig(t)
+	tripped, _ := r.run()
 
 	r.assigned(1)
 	for i := 1; i <= breakerLimit; i++ {
@@ -876,12 +988,12 @@ func TestFiveFailuresInARowStopSpawningAndReturnTheCause(t *testing.T) {
 		r.advance(15 * time.Minute)
 	}
 	select {
-	case err := <-exit:
-		if err == nil || !strings.Contains(err.Error(), "exit code 9") {
-			t.Fatalf("Run = %v, want an error naming the last cause", err)
+	case err := <-tripped:
+		if !strings.Contains(err.Error(), "exit code 9") {
+			t.Fatalf("tripped with %v, want an error naming the last cause", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("Run did not return")
+		t.Fatal("the breaker did not trip")
 	}
 	if got := r.slotCount(); got != breakerLimit {
 		t.Fatalf("slots = %d, want spawning stopped at %d", got, breakerLimit)
@@ -1038,13 +1150,10 @@ func (r *rig) grantOccupied(name string) {
 
 func TestRunnerExistsDoesNotCountTowardBreaker(t *testing.T) {
 	r := newRig(t)
-	r.s.tick = time.Millisecond
 	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
 	r.api.RejectDuplicates = true
 	r.api.SetRemoveErr(scaleset.JobStillRunningError)
-	ctx, cancel := context.WithCancel(context.Background())
-	exit := make(chan error, 1)
-	go func() { exit <- r.s.Run(ctx) }()
+	tripped, stop := r.run()
 
 	r.assigned(1)
 	for i := 1; i <= 2*breakerLimit; i++ {
@@ -1052,9 +1161,9 @@ func TestRunnerExistsDoesNotCountTowardBreaker(t *testing.T) {
 		r.wantReleased(i)
 		r.advance(occupiedBackoff)
 	}
-	cancel()
-	if err := <-exit; err != nil {
-		t.Fatalf("Run = %v, want nil: an occupied name is not a slot failure", err)
+	stop()
+	if len(tripped) != 0 {
+		t.Fatalf("tripped with %v: an occupied name is not a slot failure", <-tripped)
 	}
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
@@ -1771,11 +1880,7 @@ func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			r.s.tick = time.Millisecond
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			exit := make(chan error, 1)
-			go func() { exit <- r.s.Run(ctx) }()
+			tripped, _ := r.run()
 
 			r.assigned(1)
 			for i, cause := range tc.steps {
@@ -1795,12 +1900,12 @@ func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
 				r.advance(15 * time.Minute)
 			}
 			select {
-			case err := <-exit:
-				if err == nil {
-					t.Fatal("Run returned nil, want the breaker error")
+			case err := <-tripped:
+				if !strings.Contains(err.Error(), "5 consecutive slots failed") {
+					t.Fatalf("tripped with %v", err)
 				}
 			case <-time.After(3 * time.Second):
-				t.Fatal("Run did not return")
+				t.Fatal("the breaker did not trip")
 			}
 			if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
 				t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
