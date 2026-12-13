@@ -138,8 +138,10 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 	// fails at once.
 	lookup = scaleset.WithRequestRetry(lookup, func(c *scaleset.RetryConfig) {
 		c.Max, c.WaitMin, c.WaitMax = startRetries, d.reconnectMin, d.reconnectMax
-		c.Backoff = func(waitMin, waitMax time.Duration, attempt int, resp *http.Response) time.Duration {
-			wait := scaleset.DefaultBackoff(waitMin, waitMax, attempt, resp)
+		c.Backoff = func(waitMin, waitMax time.Duration, attempt int, _ *http.Response) time.Duration {
+			// Without the response: the SDK follows a Retry-After of any
+			// length, which would break startRetries' bound either way.
+			wait := scaleset.DefaultBackoff(waitMin, waitMax, attempt, nil)
 			log.Warn("GitHub request failed during startup, retrying", "in", wait)
 			return wait
 		}

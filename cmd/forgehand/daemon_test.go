@@ -385,6 +385,8 @@ func answering(t *testing.T, status func(n int32) int) (*rig, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// A wait the server asks for does not stretch the startup retry.
+		w.Header().Set("Retry-After", "3600")
 		w.WriteHeader(status(requests.Add(1)))
 	}))
 	t.Cleanup(srv.Close)
