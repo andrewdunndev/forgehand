@@ -401,8 +401,8 @@ func (d *daemon) notifyState(stopping bool, status string) {
 // starting runs start while watching for a signal. A signal cancels the scale
 // set lookup, leaving the scale sets already serving as they are, and waits up
 // to shutdown_timeout for start to return. A start that returns later has its
-// fleet shut down, except after SIGQUIT: that would delete adopted VMs with
-// running jobs.
+// fleet shut down, except after SIGQUIT when it keeps restart state: that would
+// delete adopted VMs with running jobs.
 func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal) (*unit, os.Signal, error) {
 	lookup, stopLookup := context.WithCancel(ctx)
 	defer stopLookup()
@@ -429,8 +429,9 @@ func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prom
 			case r := <-res:
 				return r.u, sig, nil
 			case <-time.After(d.cfg.ShutdownDuration()):
+				keep := sig == syscall.SIGQUIT && cfg.Autoscaler.ConnectorConfig.UseStaticCredentials
 				go func() {
-					if late := <-res; late.u != nil && sig != syscall.SIGQUIT {
+					if late := <-res; late.u != nil && !keep {
 						ctx, stop := context.WithTimeout(context.Background(), d.cfg.ShutdownDuration())
 						defer stop()
 						late.u.fleet.Shutdown(ctx)

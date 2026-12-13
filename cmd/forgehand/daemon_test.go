@@ -579,27 +579,37 @@ func TestFleetStartedAfterShutdownTimeoutIsShutDown(t *testing.T) {
 	r.wait("the late fleet to be shut down", r.fl.IsShutdown)
 }
 
-func TestFleetStartedLateAfterSIGQUITIsLeftAlone(t *testing.T) {
-	r := newRig(t, testConfig(1))
-	entered, gate, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
-		close(entered)
-		<-gate
-		defer close(returned)
-		return r.fl, nil
-	}
-	r.start()
-	<-entered
+func TestFleetStartedLateAfterSIGQUIT(t *testing.T) {
+	for _, static := range []bool{true, false} {
+		t.Run(fmt.Sprintf("static=%t", static), func(t *testing.T) {
+			t.Setenv("STATE_DIRECTORY", t.TempDir())
+			cfg := testConfig(1)
+			cfg.ScaleSets[0].Autoscaler.ConnectorConfig.UseStaticCredentials = static
+			r := newRig(t, cfg)
+			entered, gate := make(chan struct{}), make(chan struct{})
+			r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+				close(entered)
+				<-gate
+				return r.fl, nil
+			}
+			r.start()
+			<-entered
 
-	r.sigs <- syscall.SIGQUIT
-	if err, ok := r.result(5 * time.Second); !ok || err != nil {
-		t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
-	}
-	close(gate)
-	<-returned
-	time.Sleep(100 * time.Millisecond)
-	if r.fl.IsShutdown() {
-		t.Error("late fleet shut down, which deletes the VMs it adopted")
+			r.sigs <- syscall.SIGQUIT
+			if err, ok := r.result(5 * time.Second); !ok || err != nil {
+				t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
+			}
+			close(gate)
+			if !static {
+				// Nothing restored, so nothing can hold a job.
+				r.wait("the late fleet to be shut down", r.fl.IsShutdown)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+			if r.fl.IsShutdown() {
+				t.Error("late fleet shut down, which deletes the VMs it restored")
+			}
+		})
 	}
 }
 
