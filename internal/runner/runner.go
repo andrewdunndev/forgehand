@@ -29,6 +29,7 @@ const (
 	lostWindow   = 5 * time.Minute
 	pollInterval = 5 * time.Second
 	diagLimit    = 16 << 10
+	lineLimit    = 64 << 10
 )
 
 // JIT is the part of GitHub's API that mints a runner configuration.
@@ -279,7 +280,9 @@ func quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// lineWriter calls fn once per complete line written to it.
+// lineWriter calls fn once per complete line written to it. A line longer than
+// lineLimit comes in pieces, so a job that writes no newline to the runner log
+// cannot grow the daemon.
 type lineWriter struct {
 	fn  func(string)
 	mu  sync.Mutex
@@ -292,12 +295,17 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	w.buf = append(w.buf, p...)
 	for {
 		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 {
+		switch {
+		case i >= 0 && i <= lineLimit:
+			line := strings.TrimRight(string(w.buf[:i]), "\r")
+			w.buf = w.buf[i+1:]
+			w.fn(line)
+		case len(w.buf) > lineLimit:
+			w.fn(string(w.buf[:lineLimit]))
+			w.buf = w.buf[lineLimit:]
+		default:
 			return len(p), nil
 		}
-		line := strings.TrimRight(string(w.buf[:i]), "\r")
-		w.buf = w.buf[i+1:]
-		w.fn(line)
 	}
 }
 
