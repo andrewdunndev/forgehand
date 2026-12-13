@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +175,32 @@ func TestMarkersFireHooksAcrossChunks(t *testing.T) {
 	}
 	if got := strings.Join(hl.list(), ","); got != "listening,running" {
 		t.Errorf("hooks = %s", got)
+	}
+}
+
+func TestLineWriterSplitsAnOverlongLine(t *testing.T) {
+	var lines []string
+	w := &lineWriter{fn: func(line string) { lines = append(lines, line) }}
+	chunk := []byte(strings.Repeat("x", 4<<10))
+	for range 40 {
+		_, _ = w.Write(chunk)
+	}
+	if len(lines) != 2 || len(w.buf) > lineLimit {
+		t.Fatalf("%d lines with %d bytes held after 160 KiB without a newline", len(lines), len(w.buf))
+	}
+	_, _ = w.Write([]byte("\nListening for Jobs\n"))
+	var got []int
+	for _, l := range lines {
+		got = append(got, len(l))
+	}
+	if want := []int{lineLimit, lineLimit, 32 << 10, len(markerListening)}; !slices.Equal(got, want) {
+		t.Errorf("line lengths = %v, want %v", got, want)
+	}
+
+	lines = nil
+	_, _ = w.Write([]byte(strings.Repeat("y", lineLimit+1) + "\n"))
+	if len(lines) != 2 || len(lines[0]) != lineLimit || lines[1] != "y" {
+		t.Errorf("%d lines for an overlong line in one write, want it split", len(lines))
 	}
 }
 

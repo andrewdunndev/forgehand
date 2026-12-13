@@ -165,6 +165,12 @@ Under `Type=notify`, as the example unit sets, forgehand sends `READY=1` once ev
 scale set holds a message session, and `STOPPING=1` when a drain, handoff or stop begins.
 Without `NOTIFY_SOCKET` it sends nothing.
 
+At start, a GitHub request that fails on the network, with a 429 or with a 5xx is
+retried for a few minutes. Most auth and configuration errors exit at once.
+
+A scale set that fails to start drains the ones already serving as on `SIGQUIT`,
+and the daemon exits 1.
+
 ## Failure breaker
 
 Five failed slots in a row in one scale set trip its failure breaker; a finished

@@ -28,9 +28,12 @@ import (
 )
 
 const (
-	reconnectMin  = 5 * time.Second
-	reconnectMax  = 60 * time.Second
-	closeTimeout  = 10 * time.Second
+	reconnectMin = 5 * time.Second
+	reconnectMax = 60 * time.Second
+	closeTimeout = 10 * time.Second
+	// startRetries lasts over four minutes between the reconnect delays, so
+	// failing starts do not reach the example unit's start limit.
+	startRetries  = 7
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
 )
@@ -122,13 +125,28 @@ type unit struct {
 	connectOnce sync.Once
 }
 
-func (d *daemon) start(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer) (*unit, error) {
+// start brings one scale set up. lookup bounds only the scale set lookup; the
+// unit itself lives on ctx.
+func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics prometheus.Registerer) (*unit, error) {
 	log := d.log.With("scaleset", cfg.Name)
 	api, err := d.deps.newAPI(cfg)
 	if err != nil {
 		return nil, err
 	}
-	set, err := github.EnsureScaleSet(ctx, api, cfg.Name, cfg.Labels)
+	// A short GitHub or DNS outage must not leave the unit failed. The SDK
+	// retries only what can clear by itself, so a bad key or config still
+	// fails at once.
+	lookup = scaleset.WithRequestRetry(lookup, func(c *scaleset.RetryConfig) {
+		c.Max, c.WaitMin, c.WaitMax = startRetries, d.reconnectMin, d.reconnectMax
+		c.Backoff = func(waitMin, waitMax time.Duration, attempt int, _ *http.Response) time.Duration {
+			// Without the response: the SDK follows a Retry-After of any
+			// length, which would break startRetries' bound either way.
+			wait := scaleset.DefaultBackoff(waitMin, waitMax, attempt, nil)
+			log.Warn("GitHub request failed during startup, retrying", "in", wait)
+			return wait
+		}
+	})
+	set, err := github.EnsureScaleSet(lookup, api, cfg.Name, cfg.Labels)
 	if err != nil {
 		return nil, err
 	}
@@ -236,10 +254,10 @@ func (u *unit) listenOnce(ctx context.Context) error {
 	return l.Run(ctx, u.scaler)
 }
 
-// run serves every scale set until a signal arrives or a scale set's failure
-// breaker trips. SIGQUIT and a tripped breaker drain: idle runners go, running
-// jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
-// included.
+// run serves every scale set until a signal arrives, a scale set's failure
+// breaker trips or one fails to start. SIGQUIT, a tripped breaker and a failed
+// start drain: idle runners go, running jobs finish. SIGTERM and SIGINT stop
+// within shutdown_timeout, running jobs included.
 func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	if os.Getenv("STATE_DIRECTORY") == "" {
 		for _, s := range d.cfg.ScaleSets {
@@ -261,24 +279,40 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	var units []*unit
 	fatal := make(chan error, len(d.cfg.ScaleSets))
 	for _, s := range d.cfg.ScaleSets {
-		u, interrupted, err := d.starting(ctx, s, metrics, sigs, cancel)
+		u, interrupted, err := d.starting(ctx, s, metrics, sigs)
+		// A scale set that started serves even as a signal arrives: its fleet
+		// may hold adopted VMs with running jobs, which a drain must wait for.
+		if u != nil {
+			units = append(units, u)
+			go u.listen(ctx)
+			go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
+		}
 		if interrupted != nil {
 			d.log.Info("signal received during startup", "signal", interrupted)
-			d.announceStopping("stopping")
-			if u != nil {
-				units = append(units, u)
+			if interrupted == syscall.SIGQUIT {
+				d.announceStopping("draining")
+				_, err = d.drain(units, sigs, fatal, false)
+			} else {
+				d.announceStopping("stopping")
+				err = nil
 			}
-			return d.stop(units, cancel)
+			if stopErr := d.stop(units, cancel); err == nil {
+				err = stopErr
+			}
+			return err
 		}
 		if err != nil {
+			err = fmt.Errorf("scaleset %q: %w", s.Name, err)
+			// Scale sets already serving may hold running jobs.
+			d.log.Error("start failed, draining", "error", err)
+			d.announceStopping("draining after a scale set failed to start")
+			// The start failure is the exit error however the drain ends.
+			_, _ = d.drain(units, sigs, fatal, false)
 			if stopErr := d.stop(units, cancel); stopErr != nil {
 				d.log.Warn("stopping after a failed start", "error", stopErr)
 			}
-			return fmt.Errorf("scaleset %q: %w", s.Name, err)
+			return err
 		}
-		units = append(units, u)
-		go u.listen(ctx)
-		go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
 	}
 
 	go d.announceReady(ctx, slices.Clone(units))
@@ -364,17 +398,21 @@ func (d *daemon) notifyState(stopping bool, status string) {
 	}
 }
 
-// starting runs start while watching for a signal. A signal cancels the start
-// and waits up to shutdown_timeout for it to return. A start that returns
-// later has its fleet shut down.
-func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal, cancel context.CancelFunc) (*unit, os.Signal, error) {
+// starting runs start while watching for a signal. A signal cancels the scale
+// set lookup, leaving the scale sets already serving as they are, and waits up
+// to shutdown_timeout for start to return. A start that returns later has its
+// fleet shut down, except after SIGQUIT when it keeps restart state: that would
+// delete adopted VMs with running jobs.
+func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal) (*unit, os.Signal, error) {
+	lookup, stopLookup := context.WithCancel(ctx)
+	defer stopLookup()
 	type result struct {
 		u   *unit
 		err error
 	}
 	res := make(chan result, 1)
 	go func() {
-		u, err := d.start(ctx, cfg, metrics)
+		u, err := d.start(ctx, lookup, cfg, metrics)
 		res <- result{u, err}
 	}()
 	for {
@@ -386,13 +424,14 @@ func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prom
 				d.log.Error("ignoring SIGUSR1 during startup; send it again once every scale set has started")
 				continue
 			}
-			cancel()
+			stopLookup()
 			select {
 			case r := <-res:
 				return r.u, sig, nil
 			case <-time.After(d.cfg.ShutdownDuration()):
+				keep := sig == syscall.SIGQUIT && cfg.Autoscaler.ConnectorConfig.UseStaticCredentials
 				go func() {
-					if late := <-res; late.u != nil {
+					if late := <-res; late.u != nil && !keep {
 						ctx, stop := context.WithTimeout(context.Background(), d.cfg.ShutdownDuration())
 						defer stop()
 						late.u.fleet.Shutdown(ctx)

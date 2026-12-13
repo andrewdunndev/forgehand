@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -316,6 +317,208 @@ func TestSIGQUITRemovesIdleRunnerAtOnceAndWaitsForBusy(t *testing.T) {
 	}
 }
 
+// gatedAPI holds back the scale set lookup until the gate is closed.
+type gatedAPI struct {
+	*github.Fake
+	gate chan struct{}
+}
+
+func (a gatedAPI) GetRunnerScaleSet(ctx context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
+	<-a.gate
+	return a.Fake.GetRunnerScaleSet(ctx, groupID, name)
+}
+
+func TestFailedStartOfALaterScaleSetWaitsForRunningJobs(t *testing.T) {
+	cfg := testConfig(5)
+	second := cfg.ScaleSets[0]
+	second.Name = "second"
+	cfg.ScaleSets = append(cfg.ScaleSets, second)
+	r := newRig(t, cfg)
+	r.api.Sets["second"] = &scaleset.RunnerScaleSet{ID: 9, Name: "second", Labels: []scaleset.Label{{Name: "other"}}}
+	gate := make(chan struct{})
+	r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
+		if c.Name == "second" {
+			return gatedAPI{r.api, gate}, nil
+		}
+		return r.api, nil
+	}
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	_, a := r.boot("vm-a")
+	a.hooks.Listening()
+	a.hooks.RunningJob()
+
+	close(gate)
+	if err, ok := r.result(200 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while a job was running", err)
+	}
+	if released := r.fl.Released(); len(released) != 0 {
+		t.Fatalf("released %v while its job was running", released)
+	}
+
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-a", Result: "succeeded"}},
+	})
+	a.exit <- 0
+	if err, ok := r.result(3 * time.Second); !ok || !errors.Is(err, github.ErrLabelDrift) {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+	if !r.fl.IsShutdown() {
+		t.Error("fleet not shut down after the drain")
+	}
+}
+
+// sdkLookup answers the scale set lookup through the SDK's own client.
+type sdkLookup struct {
+	*github.Fake
+	client *scaleset.Client
+}
+
+func (a sdkLookup) GetRunnerScaleSet(ctx context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
+	return a.client.GetRunnerScaleSet(ctx, groupID, name)
+}
+
+// answering returns a rig whose GitHub answers the nth request with status(n),
+// and the count of requests.
+func answering(t *testing.T, status func(n int32) int) (*rig, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// A wait the server asks for does not stretch the startup retry.
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(status(requests.Add(1)))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
+		GitHubConfigURL:     srv.URL + "/example/Example",
+		PersonalAccessToken: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, testConfig(1))
+	r.d.deps.newAPI = func(config.ScaleSet) (github.API, error) { return sdkLookup{r.api, client}, nil }
+	return r, &requests
+}
+
+func TestStartRetriesOnlyWhatCanClear(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status func(n int32) int
+		want   int32
+	}{
+		{"outage", func(n int32) int {
+			if n <= startRetries {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusUnauthorized
+		}, startRetries + 1},
+		{"bad credentials", func(int32) int { return http.StatusUnauthorized }, 1},
+		{"missing permission", func(int32) int { return http.StatusForbidden }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, requests := answering(t, c.status)
+			r.start()
+			if err, ok := r.result(30 * time.Second); !ok || err == nil {
+				t.Fatalf("run = %v (returned %v)", err, ok)
+			}
+			if got := requests.Load(); got != c.want {
+				t.Errorf("%d requests, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestSIGTERMEndsAStartupRetry(t *testing.T) {
+	r, requests := answering(t, func(int32) int { return http.StatusServiceUnavailable })
+	r.d.reconnectMin, r.d.reconnectMax = time.Hour, time.Hour
+	r.start()
+	r.wait("the first request", func() bool { return requests.Load() > 0 })
+
+	r.sigs <- syscall.SIGTERM
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+}
+
+func TestSIGQUITWhileALaterScaleSetStartsWaitsForRunningJobs(t *testing.T) {
+	cfg := testConfig(5)
+	second := cfg.ScaleSets[0]
+	second.Name = "second"
+	cfg.ScaleSets = append(cfg.ScaleSets, second)
+	r := newRig(t, cfg)
+	r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
+		if c.Name == "second" {
+			return hangingAPI{r.api}, nil
+		}
+		return r.api, nil
+	}
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	_, a := r.boot("vm-a")
+	a.hooks.Listening()
+	a.hooks.RunningJob()
+
+	r.sigs <- syscall.SIGQUIT
+	if err, ok := r.result(200 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while a job was running", err)
+	}
+
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-a", Result: "succeeded"}},
+	})
+	a.exit <- 0
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)", err, ok)
+	}
+}
+
+func TestSIGQUITAsAScaleSetStartsWaitsForAdoptedJobs(t *testing.T) {
+	r := newRig(t, testConfig(1))
+	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
+	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
+	var late atomic.Bool
+	began := time.Now()
+	r.d.now = func() time.Time {
+		if late.Load() {
+			return began.Add(time.Hour)
+		}
+		return began
+	}
+	entered, gate := make(chan struct{}), make(chan struct{})
+	r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+		close(entered)
+		<-gate
+		return r.fl, nil
+	}
+	r.start()
+	<-entered
+	r.sigs <- syscall.SIGQUIT
+	r.wait("the signal to be taken", func() bool { return len(r.sigs) == 0 })
+	close(gate)
+
+	if err, ok := r.result(300 * time.Millisecond); ok {
+		t.Fatalf("run returned (%v) while an adopted job was running", err)
+	}
+	if released := r.fl.Released(); len(released) != 0 || r.fl.IsShutdown() {
+		t.Fatalf("adopted busy VM deleted: released %v, shutdown %v", released, r.fl.IsShutdown())
+	}
+	// Only a served unit hears the job end and settles it, which ends the
+	// drain without a further signal.
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "vm-1", Result: "succeeded"}},
+	})
+	r.wait("the job to end", func() bool { return strings.Contains(r.out.String(), "job completed") })
+	late.Store(true)
+	if err, ok := r.result(3 * time.Second); !ok || err != nil {
+		t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
+	}
+}
+
 func TestSIGTERMStopsInsideShutdownTimeoutAndKillsJobs(t *testing.T) {
 	r := newRig(t, testConfig(1))
 	stuck := &stuckFleet{Fake: r.fl, release: make(chan struct{})}
@@ -389,6 +592,40 @@ func TestFleetStartedAfterShutdownTimeoutIsShutDown(t *testing.T) {
 	}
 	close(gate)
 	r.wait("the late fleet to be shut down", r.fl.IsShutdown)
+}
+
+func TestFleetStartedLateAfterSIGQUIT(t *testing.T) {
+	for _, static := range []bool{true, false} {
+		t.Run(fmt.Sprintf("static=%t", static), func(t *testing.T) {
+			t.Setenv("STATE_DIRECTORY", t.TempDir())
+			cfg := testConfig(1)
+			cfg.ScaleSets[0].Autoscaler.ConnectorConfig.UseStaticCredentials = static
+			r := newRig(t, cfg)
+			entered, gate := make(chan struct{}), make(chan struct{})
+			r.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+				close(entered)
+				<-gate
+				return r.fl, nil
+			}
+			r.start()
+			<-entered
+
+			r.sigs <- syscall.SIGQUIT
+			if err, ok := r.result(5 * time.Second); !ok || err != nil {
+				t.Fatalf("run = %v (returned %v)\nlog:\n%s", err, ok, r.out.String())
+			}
+			close(gate)
+			if !static {
+				// Nothing restored, so nothing can hold a job.
+				r.wait("the late fleet to be shut down", r.fl.IsShutdown)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+			if r.fl.IsShutdown() {
+				t.Error("late fleet shut down, which deletes the VMs it restored")
+			}
+		})
+	}
 }
 
 func TestListenerReconnectsWithTheSameOwner(t *testing.T) {
