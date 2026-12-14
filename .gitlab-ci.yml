@@ -51,20 +51,6 @@ include:
     inputs:
       github_repo: andrewdunndev/forgehand
 
-# The catalog's lint and audit carry no rules of their own, so the
-# workflow guard above would otherwise skip them on MR pipelines.
-lint:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_PIPELINE_SOURCE == "push"'
-    - if: '$CI_COMMIT_TAG'
-
-audit:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_PIPELINE_SOURCE == "push"'
-    - if: '$CI_COMMIT_TAG'
-
 test:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:4.20.0

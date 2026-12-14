@@ -1,4 +1,16 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["gitlab>dunn.dev/pipeline:renovate-config"]
+  "extends": ["gitlab>dunn.dev/pipeline:renovate-config"],
+  "packageRules": [
+    {
+      "description": "The fleeting and taskscaler modules move together on one upstream pseudo-version train, so they update as one grouped MR. Grouping only; automerge stays as the shared preset has it. The names are exact, so fleeting-artifact is not matched and keeps its own MR.",
+      "matchPackageNames": [
+        "gitlab.com/gitlab-org/fleeting/fleeting",
+        "gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus",
+        "gitlab.com/gitlab-org/fleeting/taskscaler",
+        "gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus"
+      ],
+      "groupName": "gitlab fleeting modules"
+    }
+  ]
 }
