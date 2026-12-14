@@ -3,6 +3,8 @@ package fleet
 import (
 	"context"
 	"sync"
+
+	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 )
 
 // deletions follows the instances whose acquisition was released until the
@@ -49,4 +51,17 @@ func (d *deletions) wait(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// deletionTracker wraps an instance group so deletions learns which instances
+// the plugin deleted.
+type deletionTracker struct {
+	provider.InstanceGroup
+	gone *deletions
+}
+
+func (g deletionTracker) Decrease(ctx context.Context, ids []string) ([]string, error) {
+	done, err := g.InstanceGroup.Decrease(ctx, ids)
+	g.gone.done(done)
+	return done, err
 }
