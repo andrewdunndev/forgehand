@@ -71,7 +71,6 @@ type fleetImpl struct {
 	kill    func()
 	restore *restore
 	gone    *deletions
-	guard   *poolGuard
 }
 
 // LookPath resolves a plugin path, name or OCI reference to its binary.
@@ -127,7 +126,6 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		log = hclog.NewNullLogger()
 	}
 	var rs *restore
-	var guard *poolGuard
 	var tsOpts []taskscaler.Option
 	if opts.StateDir != "" {
 		store, err := storage.NewFileStorage(opts.StateDir)
@@ -138,8 +136,7 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		if rs, err = newRestore(store, log, ceiling); err != nil {
 			return nil, fmt.Errorf("reading the state directory: %w", err)
 		}
-		guard = newPoolGuard(schedules(cfg.Policy))
-		tsOpts = append(tsOpts, taskscaler.WithStorage(guardedStore{store, guard}))
+		tsOpts = append(tsOpts, taskscaler.WithStorage(store))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -167,21 +164,15 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		return nil, fmt.Errorf("creating taskscaler: %w", err)
 	}
 
-	configure := func() error { return ts.ConfigureSchedule(schedules(cfg.Policy)...) }
-	if guard != nil {
-		configure = func() error { return guard.start(ts) }
-	}
-	if err := configure(); err != nil {
+	if err := ts.ConfigureSchedule(schedules(cfg.Policy)...); err != nil {
 		ts.Shutdown(ctx)
 		cancel()
 		return nil, fmt.Errorf("configuring taskscaler schedules: %w", err)
 	}
-	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone, guard: guard}, nil
+	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone}, nil
 }
 
-// wrapGroup layers the daemon's behaviour over the plugin's group. The
-// heartbeat wrapper is outermost so the removal it makes passes through the
-// counting wrapper's Decrease.
+// wrapGroup layers the daemon's behaviour over the plugin's group.
 func wrapGroup(group provider.InstanceGroup, opts Options, gone *deletions) (provider.InstanceGroup, *observed, error) {
 	var obs *observed
 	if opts.Metrics != nil {
@@ -191,7 +182,7 @@ func wrapGroup(group provider.InstanceGroup, opts Options, gone *deletions) (pro
 		}
 		group = observedGroup{InstanceGroup: group, o: obs}
 	}
-	return removeOnHeartbeatFailure{InstanceGroup: group, log: opts.Logger, gone: gone}, obs, nil
+	return deletionTracker{InstanceGroup: group, gone: gone}, obs, nil
 }
 
 func (f *fleetImpl) Acquire(ctx context.Context, key string) (Instance, error) {
@@ -205,9 +196,6 @@ func (f *fleetImpl) Acquire(ctx context.Context, key string) (Instance, error) {
 func (f *fleetImpl) Release(key string) {
 	if acq := f.ts.Get(key); held(acq) {
 		f.gone.expect(acq.InstanceID())
-		if f.guard != nil {
-			f.guard.note(acq.InstanceID())
-		}
 	}
 	f.ts.Release(key)
 }

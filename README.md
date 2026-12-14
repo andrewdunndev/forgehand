@@ -236,7 +236,7 @@ starts once the jobs end. `--no-block` returns at once, and the unit reads `deac
 
 ## Instance health
 
-A failed pre-acquire heartbeat removes the instance at once; `failure_threshold` does not govern that.
+taskscaler checks each instance's plugin heartbeat before handing it out, and removes an idle instance once its heartbeat has failed `failure_threshold` times in a row (3 by default). A failing instance is never handed out meanwhile.
 
 ## Metrics
 

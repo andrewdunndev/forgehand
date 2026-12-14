@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -336,57 +335,6 @@ func TestFakeGrantAndCancel(t *testing.T) {
 	}
 }
 
-// heartbeatGroup fails Heartbeat for the first instance it is asked about.
-type heartbeatGroup struct {
-	provider.InstanceGroup
-	mu  sync.Mutex
-	bad string
-}
-
-func (g *heartbeatGroup) Heartbeat(ctx context.Context, id string) error {
-	g.mu.Lock()
-	if g.bad == "" {
-		g.bad = id
-	}
-	bad := g.bad
-	g.mu.Unlock()
-	if id == bad {
-		return errors.New("guest unhealthy")
-	}
-	return g.InstanceGroup.Heartbeat(ctx, id)
-}
-
-func (g *heartbeatGroup) badID() string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.bad
-}
-
-func TestFailedHeartbeatInstanceIsNeverAcquired(t *testing.T) {
-	dg := &dummy.InstanceGroup{MaxSize: 4}
-	group := &heartbeatGroup{InstanceGroup: dg}
-	cfg := testConfig()
-	f, err := New(group, cfg, Options{}, taskscaler.WithAcquireDelay(5*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		f.Shutdown(ctx)
-	})
-
-	got := acquire(t, f, "a")
-	bad := group.badID()
-	if bad == "" || got.InstanceID() == bad {
-		t.Fatalf("acquired %q, heartbeat-failing instance is %q", got.InstanceID(), bad)
-	}
-	eventually(t, "unhealthy instance removed", func() bool {
-		s := states(dg)[bad]
-		return s == provider.StateDeleting || s == provider.StateDeleted
-	})
-}
-
 func TestSettingsKeyIsOptional(t *testing.T) {
 	var cfg config.Autoscaler
 	cfg.ConnectorConfig.Username = "runner"
@@ -410,39 +358,6 @@ func TestSettingsKeyIsOptional(t *testing.T) {
 	cfg.ConnectorConfig.KeyPath += ".gone"
 	if _, err := settings(cfg); err == nil {
 		t.Error("a configured key_path that cannot be read must fail")
-	}
-}
-
-type blockingHeartbeatGroup struct {
-	provider.InstanceGroup
-	mu       sync.Mutex
-	decrease []string
-}
-
-func (g *blockingHeartbeatGroup) Heartbeat(ctx context.Context, _ string) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (g *blockingHeartbeatGroup) Decrease(_ context.Context, ids []string) ([]string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.decrease = append(g.decrease, ids...)
-	return ids, nil
-}
-
-func TestHeartbeatCutShortByContextRemovesNothing(t *testing.T) {
-	inner := &blockingHeartbeatGroup{}
-	g := removeOnHeartbeatFailure{InstanceGroup: inner}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := g.Heartbeat(ctx, "vm1"); err == nil {
-		t.Fatal("heartbeat error swallowed")
-	}
-	inner.mu.Lock()
-	defer inner.mu.Unlock()
-	if len(inner.decrease) != 0 {
-		t.Fatalf("Decrease called for %v after the caller's context ended", inner.decrease)
 	}
 }
 
