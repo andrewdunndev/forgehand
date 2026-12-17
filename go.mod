@@ -9,7 +9,7 @@ require (
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/prometheus/client_golang v1.25.0
 	gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261214030938-8c5bcccdd045
-	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261214093432-4bf293332ba9
+	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261217045307-8224e59a400a
 	gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261214030938-8c5bcccdd045
 	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261215064830-a2e00416b293
 	gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261215064830-a2e00416b293
@@ -38,7 +38,7 @@ require (
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	github.com/klauspost/compress v1.20.2 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/masterzen/simplexml v0.0.0-20190410153822-31eea3082786 // indirect
 	github.com/masterzen/winrm v0.0.0-20261203182748-da935e8e1142 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
