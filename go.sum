@@ -64,8 +64,8 @@ github.com/jcmturner/rpc/v2 v2.0.3 h1:7FXXj8Ti1IaVFpSAziCZWNzbNuZmnvw/i6CqLNdWfZ
 github.com/jcmturner/rpc/v2 v2.0.3/go.mod h1:VUJYCIDm3PVOEHw8sgt091/20OJjskO/YJki3ELg/Hc=
 github.com/jhump/protoreflect v1.17.0 h1:qOEr613fac2lOuTgWN4tPAtLL7fUSbuJL5X5XumQh94=
 github.com/jhump/protoreflect v1.17.0/go.mod h1:h9+vUUL38jiBzck8ck+6G/aeMX8Z4QUY/NiJPwPNi+8=
-github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
-github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kr/pretty v0.1.0 h1:L/CwN0zerZDmRFUapSPitk6f+Q3+0za1rQkzVuMiMFI=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
@@ -118,8 +118,8 @@ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUm
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261214030938-8c5bcccdd045 h1:wzfJmOmstDnxXUh7FcOYWIX9ueVvdg2fr9vzL4WscDA=
 gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261214030938-8c5bcccdd045/go.mod h1:y72+qo/LHrpbYAUb+T73iEERz27ReokkXh4jdqvtBmk=
-gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261214093432-4bf293332ba9 h1:LzHzK0f6PvhH9xZIVbPu3+j42qQFZZiCb4zL1gGM4TE=
-gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261214093432-4bf293332ba9/go.mod h1:SpaVTKGb7ayt0vVSFN72GDN/iboawDn4LQIKF0enzxA=
+gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261217045307-8224e59a400a h1:IibRsV2nrJ4MHD7UtQSriE5lMOSg2Rbyc3JgWK8AwNQ=
+gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261217045307-8224e59a400a/go.mod h1:kko+Vs1EU+dP+Aoyw6aV9BW31U4x8c+BZ//wUOtJbyY=
 gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261214030938-8c5bcccdd045 h1:VZNZOa7HzQ97v+rDJsHG1duonn9TFEIsdORqWnqZYD8=
 gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261214030938-8c5bcccdd045/go.mod h1:IskPn0vTJh87VlGFavIN43EmYAgafdz7AQI9bG3r45I=
 gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261215064830-a2e00416b293 h1:TLjBq8hs5lnSNBZ7jbi6AGhtTjzi846aV4U9w8KIxy8=
