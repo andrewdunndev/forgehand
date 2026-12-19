@@ -8,11 +8,11 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/prometheus/client_golang v1.25.0
-	gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261214030938-8c5bcccdd045
+	gitlab.com/gitlab-org/fleeting/fleeting v0.0.0-20261217143403-5648e117fd45
 	gitlab.com/gitlab-org/fleeting/fleeting-artifact v0.0.0-20261217102855-cecebe5a9c5c
-	gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261214030938-8c5bcccdd045
-	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261215064830-a2e00416b293
-	gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261215064830-a2e00416b293
+	gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus v0.0.0-20261217143403-5648e117fd45
+	gitlab.com/gitlab-org/fleeting/taskscaler v0.0.0-20261217102916-67f1740d7e1a
+	gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus v0.0.0-20261217102916-67f1740d7e1a
 )
 
 require (
@@ -51,9 +51,9 @@ require (
 	github.com/prometheus/common v0.72.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/mod v0.44.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
