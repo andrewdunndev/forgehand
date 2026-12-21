@@ -136,9 +136,11 @@ Download a binary from the releases page and its `.bundle` from the package regi
 
 ```
 cosign verify-blob forgehand-linux-amd64 --bundle forgehand-linux-amd64.bundle \
-  --certificate-identity-regexp '^https://gitlab\.com/dunn\.dev/forgehand//\.gitlab-ci\.yml@refs/tags/.+$' \
-  --certificate-oidc-issuer https://gitlab.com
+  --key https://gitlab.com/dunn.dev/pipeline/-/raw/main/containers/estate.pub \
+  --insecure-ignore-tlog=true
 ```
+
+The key signs releases from v0.2.1 on, without a transparency log entry. For v0.2.0 and earlier, use the command in that tag's README.
 
 ## Signals
 
