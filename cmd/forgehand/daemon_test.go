@@ -1370,10 +1370,16 @@ func (g *preparingGroup) Decrease(ctx context.Context, ids []string) ([]string, 
 	return done, err
 }
 
+// removed counts the instances deleted. At shutdown fleeting's loop and its
+// final removal can overlap and request the same deletion twice.
 func (g *preparingGroup) removed() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return len(g.decreased)
+	ids := map[string]struct{}{}
+	for _, id := range g.decreased {
+		ids[id] = struct{}{}
+	}
+	return len(ids)
 }
 
 func TestStopDeletesInstancesStillInConnectionPreparation(t *testing.T) {
