@@ -53,7 +53,7 @@ include:
 
 test:
   stage: test
-  image: registry.gitlab.com/dunn.dev/pipeline/ci-go:4.30.0
+  image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5.0.0
   variables:
     GOMODCACHE: $CI_PROJECT_DIR/.gomodcache
     GOCACHE: $CI_PROJECT_DIR/.gocache
