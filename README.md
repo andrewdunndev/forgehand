@@ -119,6 +119,10 @@ Keys whose defaults forgehand sets itself:
 | `autoscaler.instance_acquire_timeout` | `15m` | how long a slot waits for a VM before it is failed and replaced |
 | `shutdown_timeout` (top level) | `30` | seconds to drain on shutdown |
 
+In case the daemon dies and stays down, the guest itself stops a runner that has started no job within
+`listen_timeout` + `idle_timeout` + 5 minutes of its start, and `runner.log` in `runner.dir` says so.
+A runner that has started a job is left alone.
+
 The remaining `[scalesets.autoscaler]` timing keys (`update_interval`,
 `update_interval_when_expecting`, `deletion_retry_interval`,
 `shutdown_deletion_interval`, `shutdown_deletion_retries`), the `scale_throttle`
