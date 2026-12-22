@@ -802,6 +802,7 @@ func TestOccupiedRunnerNameKeepsDaemonUpUntilItClears(t *testing.T) {
 	r.d.now = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
+		clock = clock.Add(31 * time.Second)
 		return clock
 	}
 	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
@@ -814,9 +815,6 @@ func TestOccupiedRunnerNameKeepsDaemonUpUntilItClears(t *testing.T) {
 		r.wait("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
 		r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: "vm-1"})
 		r.wait("the instance to be released", func() bool { return len(r.fl.Released()) == i })
-		mu.Lock()
-		clock = clock.Add(31 * time.Second)
-		mu.Unlock()
 	}
 	if err, ok := r.result(50 * time.Millisecond); ok {
 		t.Fatalf("daemon exited with %v while the runner name was occupied", err)
@@ -827,9 +825,6 @@ func TestOccupiedRunnerNameKeepsDaemonUpUntilItClears(t *testing.T) {
 		if i > 5 {
 			t.Fatalf("no runner started once the registration was removable\nlog:\n%s", r.out.String())
 		}
-		mu.Lock()
-		clock = clock.Add(31 * time.Second)
-		mu.Unlock()
 		r.wait("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
 		r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: "vm-1"})
 		time.Sleep(20 * time.Millisecond)

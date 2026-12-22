@@ -245,12 +245,14 @@ func (r *rig) assigned(n int) {
 	r.scale(&scaleset.RunnerScaleSetMessage{Statistics: stats(n)})
 }
 
-// advance moves the clock and applies the timers.
+// advance moves the clock and applies the timers. The scaler's lock keeps the
+// clock still between a slot's release, which a test may be waiting for, and
+// the backoff set after it.
 func (r *rig) advance(d time.Duration) {
-	r.clk.advance(d)
 	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.clk.advance(d)
 	r.s.evaluate()
-	r.s.mu.Unlock()
 }
 
 func (r *rig) waitFor(what string, cond func() bool) {
@@ -1187,6 +1189,7 @@ func TestRunnerExistsBackoffIsFlatAndRecovers(t *testing.T) {
 		}
 		r.advance(time.Second)
 	}
+	r.waitFor("the refused removals", func() bool { return r.removes() == 3 })
 	r.api.SetRemoveErr(nil)
 	r.grantOccupied("vm-1")
 	r.wantReleased(4)
