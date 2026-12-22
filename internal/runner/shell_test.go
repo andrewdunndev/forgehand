@@ -307,3 +307,20 @@ func TestGuardLeavesWithAListenerThatTookNoJob(t *testing.T) {
 	}
 	g.wantNothingRunning(t)
 }
+
+// A job can delete the log. dash ends a script whose arithmetic is empty, which
+// would pass for the runner's own exit code.
+func TestScriptsReportTheExitCodeWhenTheJobDeletesTheLog(t *testing.T) {
+	g := newShellGuest(t, fmt.Sprintf(listenerSource, "0.1", "0.1; rm runner.log; sleep 0.5", 7))
+	if dash, err := exec.LookPath("dash"); err == nil {
+		shim := t.TempDir()
+		if err := os.Symlink(dash, filepath.Join(shim, "sh")); err != nil {
+			t.Fatal(err)
+		}
+		// serve finds sh through this process's own PATH.
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if code, err := runShell(t, g, &hookLog{}); code != 7 || err != nil {
+		t.Errorf("= %d, %v; want 7, nil", code, err)
+	}
+}

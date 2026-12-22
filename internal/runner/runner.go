@@ -269,7 +269,8 @@ const followBody = `while [ ! -s runner.pid ]; do sleep 0.1; done
 p=$(cat runner.pid)
 off=0
 drain() {
-  n=$(( $(wc -c < runner.log 2>/dev/null) ))
+  n=$(wc -c < runner.log 2>/dev/null)
+  n=$((${n:-0}))
   if [ "$n" -gt "$off" ]; then tail -c +"$((off + 1))" runner.log | head -c "$((n - off))"; off=$n; fi
 }
 while :; do
