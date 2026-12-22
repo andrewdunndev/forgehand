@@ -1,0 +1,226 @@
+# promtool test rules examples/alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: "forgehand: no jobs all night"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x600'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x600'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x600'
+      - series: 'up{job="forgehand"}'
+        values: '1x600'
+    alert_rule_test:
+      - eval_time: 10h
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: App key revoked while idle, so polls stop after an hour"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x180'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x180'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x60 3600x120'
+      - series: 'up{job="forgehand"}'
+        values: '1x180'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ForgehandNotServing
+      - eval_time: 100m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: GitHub never answered a poll"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x60'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '0x60'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0x60'
+      - series: 'up{job="forgehand"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgehandNotServing
+      - eval_time: 40m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: the daemon stays down"
+    input_series:
+      - series: 'up{job="forgehand"}'
+        values: '1x10 0x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ForgehandNotServing
+      - eval_time: 50m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand}
+
+  - name: "forgehand: no VM for a job"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x10 1x60'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x70'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x70'
+      - series: 'up{job="forgehand"}'
+        values: '1x70'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ForgehandNotServing
+      - eval_time: 45m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: full host, one start resets the wait"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '2x90'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '0x20 1x70'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x90'
+      - series: 'up{job="forgehand"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: ForgehandNotServing
+      - eval_time: 60m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: a queue that keeps moving"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '3x240'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '0+1x240'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x240'
+      - series: 'up{job="forgehand"}'
+        values: '1x240'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: every slot on a long job"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x360'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '2x360'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x360'
+      - series: 'up{job="forgehand"}'
+        values: '1x360'
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: breaker restart loop"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _ 0 1 1 _'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _ 0 0 0 _'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x60'
+      - series: 'up{job="forgehand"}'
+        values: '1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgehandNotServing
+      - eval_time: 40m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: a requested drain waits two hours on a job"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x5 0x120'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '3x125'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x125'
+      - series: 'up{job="forgehand"}'
+        values: '1x125'
+    alert_rule_test:
+      - eval_time: 125m
+        alertname: ForgehandNotServing
+
+  - name: "gitlab-runner: no VM, and never had one"
+    input_series:
+      - series: 'fleeting_taskscaler_tasks{job="gitlab-runner", runner="abc", state="pending"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: GitlabRunnerNotServing
+      - eval_time: 35m
+        alertname: GitlabRunnerNotServing
+        exp_alerts:
+          - exp_labels: {job: gitlab-runner, runner: abc, state: pending}
+
+  - name: "gitlab-runner: jobs get VMs, and forgehand's pending task is not its own"
+    input_series:
+      - series: 'fleeting_taskscaler_tasks{job="gitlab-runner", runner="abc", state="pending"}'
+        values: '2x240'
+      - series: 'fleeting_taskscaler_task_operations_total{job="gitlab-runner", runner="abc", operation="acquire"}'
+        values: '0+1x240'
+      - series: 'gitlab_runner_worker_healthy{job="gitlab-runner", runner="abc"}'
+        values: '1x240'
+      - series: 'up{job="gitlab-runner"}'
+        values: '1x240'
+      - series: 'fleeting_taskscaler_tasks{job="forgehand", scaleset="example", state="pending"}'
+        values: '1x240'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: GitlabRunnerNotServing
+
+  - name: "gitlab-runner: unhealthy, reading healthy at each forced retry"
+    input_series:
+      - series: 'gitlab_runner_worker_healthy{job="gitlab-runner", runner="abc"}'
+        values: '0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: GitlabRunnerNotServing
+      - eval_time: 35m
+        alertname: GitlabRunnerNotServing
+        exp_alerts:
+          - exp_labels: {job: gitlab-runner, runner: abc}
+
+  - name: "gitlab-runner: the plugin cannot start, nothing pending"
+    input_series:
+      - series: 'gitlab_runner_worker_processing_failures_total{job="gitlab-runner", runner="abc", failure_type="other"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GitlabRunnerNotServing
+      - eval_time: 40m
+        alertname: GitlabRunnerNotServing
+        exp_alerts:
+          - exp_labels: {job: gitlab-runner, runner: abc, failure_type: other}
+
+  - name: "gitlab-runner: the daemon stays down"
+    input_series:
+      - series: 'up{job="gitlab-runner"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: GitlabRunnerNotServing
+      - eval_time: 35m
+        alertname: GitlabRunnerNotServing
+        exp_alerts:
+          - exp_labels: {job: gitlab-runner}

@@ -12,12 +12,12 @@ GitHub pull requests land through GitLab; the mirror then marks them merged.
 
 ## Development environment
 
-`mise install` provides Go, just and golangci-lint at the pinned versions. No
-GitHub account or hypervisor is needed: tests run against fakes and fleeting's
-dummy plugin.
+`mise install` provides Go, just, golangci-lint and promtool at the pinned
+versions. No GitHub account or hypervisor is needed: tests run against fakes and
+fleeting's dummy plugin.
 
 ```
-just test    the test suite
+just test    the test suite, alert rules included
 just lint    golangci-lint and go vet
 just build   bin/forgehand
 ```

@@ -188,9 +188,8 @@ image (`qemu-guest-agent`).
 
 A slot that gets no VM within `instance_acquire_timeout` is logged and counted in
 the metrics, but not toward the breaker: a full host is waited out. So a provider
-that never produces a VM does not trip it, and the unit stays active. Alert on
-`forgehand_slot_failures_total{reason="acquire_timeout"}` and
-`forgehand_prepare_consecutive_failures`.
+that never produces a VM does not trip it, and the unit stays active. The alert
+in [Metrics](#metrics) catches it.
 
 ## Restart
 
@@ -253,6 +252,11 @@ forgehand adds these, each with a `scaleset` label:
 - `forgehand_prepare_failures_total{stage}` counts guests that failed to prepare (`connect_info` or `ready_command`), and `forgehand_prepare_consecutive_failures` is the run since the last that succeeded.
 - `forgehand_admission_refusals_total` counts guest creations the plugin's admission check refused.
 - `forgehand_slot_failures_total{reason}` counts slots that failed: `acquire_timeout`, `acquire`, `runner_start`, `runner_exit` or `listen_timeout`.
+
+[examples/alerts.yml](examples/alerts.yml) holds two Prometheus alert rules, one for forgehand and one for
+gitlab-runner with a fleeting plugin. Each fires after 30 minutes in which jobs wait and none starts, or in which
+the daemon is down or gets no work from its forge. That includes a host that is only full. An idle scale set
+and a drain you asked for stay silent while the daemon runs.
 
 ## Contributing
 
