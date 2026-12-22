@@ -24,36 +24,36 @@ variables:
   GOFLAGS: -mod=readonly
 
 include:
-  - component: gitlab.com/dunn.dev/pipeline/go-lint@5.1.1
-  - component: gitlab.com/dunn.dev/pipeline/go-audit@5.1.1
-  - component: gitlab.com/dunn.dev/pipeline/reference-check@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/go-lint@5.2.0
+  - component: gitlab.com/dunn.dev/pipeline/go-audit@5.2.0
+  - component: gitlab.com/dunn.dev/pipeline/reference-check@5.2.0
     inputs:
       reference_ref: main
       fail_on_violation: true
-  - component: gitlab.com/dunn.dev/pipeline/go-build@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/go-build@5.2.0
     inputs:
       job_name: go-build
       binary_name: forgehand
       package_path: ./cmd/forgehand
-  - component: gitlab.com/dunn.dev/pipeline/go-release-binary@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/go-release-binary@5.2.0
     inputs:
       binary_name: forgehand
       package_path: ./cmd/forgehand
       package_name: forgehand
-  - component: gitlab.com/dunn.dev/pipeline/go-sbom@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/go-sbom@5.2.0
     inputs:
       package_name: forgehand
-  - component: gitlab.com/dunn.dev/pipeline/slsa-attest@5.1.1
-  - component: gitlab.com/dunn.dev/pipeline/release-create@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/slsa-attest@5.2.0
+  - component: gitlab.com/dunn.dev/pipeline/release-create@5.2.0
     inputs:
       package_name: forgehand
-  - component: gitlab.com/dunn.dev/pipeline/github-release@5.1.1
+  - component: gitlab.com/dunn.dev/pipeline/github-release@5.2.0
     inputs:
       github_repo: andrewdunndev/forgehand
 
 test:
   stage: test
-  image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5.1.0
+  image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5.2.0
   variables:
     GOMODCACHE: $CI_PROJECT_DIR/.gomodcache
     GOCACHE: $CI_PROJECT_DIR/.gocache
