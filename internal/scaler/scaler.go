@@ -82,6 +82,12 @@ type Config struct {
 	// OnSlotFailed is called, under the scaler's lock, with the reason of each
 	// slot that fails.
 	OnSlotFailed func(reason string)
+	// OnWaiting is called, under the scaler's lock, with the number of jobs
+	// waiting for a runner each time the scaler evaluates its slots.
+	OnWaiting func(jobs int)
+	// OnJobStarted is called, under the scaler's lock, once per slot whose
+	// runner took a job in this run. A restored slot's job started earlier.
+	OnJobStarted func()
 }
 
 // Scaler implements listener.Scaler. One slot holds one VM for one job.
@@ -329,10 +335,13 @@ func (s *Scaler) evaluate() {
 		}
 	}
 
+	target := min(s.cfg.MaxInstances, s.stats.TotalAssignedJobs)
+	if s.cfg.OnWaiting != nil {
+		s.cfg.OnWaiting(s.waiting(target))
+	}
 	if s.stopped || s.draining {
 		return
 	}
-	target := min(s.cfg.MaxInstances, s.stats.TotalAssignedJobs)
 	live := s.live()
 	if live > target {
 		if s.overSince.IsZero() {
@@ -361,6 +370,18 @@ func (s *Scaler) outstanding() int {
 		}
 	}
 	return n
+}
+
+// waiting counts the jobs of target that no slot has, or may have, a runner
+// working on. The cap in target keeps a full scale set of long jobs at 0.
+func (s *Scaler) waiting(target int) int {
+	for _, sl := range s.slots {
+		switch sl.state {
+		case Busy, Reaping, Adopting:
+			target--
+		}
+	}
+	return max(0, target)
 }
 
 func (s *Scaler) live() int {
@@ -565,7 +586,7 @@ func (s *Scaler) adopt(a fleet.Adopted) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sl := &slot{key: a.Key, name: a.Instance.InstanceID(), state: Adopting, since: s.now(), cancel: cancel, inst: a.Instance, acquired: true}
+	sl := &slot{key: a.Key, name: a.Instance.InstanceID(), state: Adopting, since: s.now(), cancel: cancel, inst: a.Instance, acquired: true, started: true}
 	s.slots[sl.key] = sl
 	s.prune()
 	s.log.Info("adopting a restored instance", "slot", sl.key, "runner", sl.name)
@@ -746,6 +767,13 @@ func (s *Scaler) move(sl *slot, to State) bool {
 	s.log.Debug("slot moved", "slot", sl.key, "runner", sl.name, "from", sl.state, "to", to)
 	sl.state = to
 	sl.since = s.now()
+	// A lost runner's slot comes back to BUSY from every probe.
+	if to == Busy && !sl.started {
+		sl.started = true
+		if s.cfg.OnJobStarted != nil {
+			s.cfg.OnJobStarted()
+		}
+	}
 	if to == Busy && s.handoff {
 		s.settled()
 	}

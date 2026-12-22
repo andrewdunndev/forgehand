@@ -247,6 +247,9 @@ endpoint has no authentication, so bind it to loopback or firewall it.
 
 forgehand adds these, each with a `scaleset` label:
 
+- `forgehand_waiting_jobs` is the number of assigned jobs with no runner yet, up to `max_instances`. A drain or handoff you asked for reads 0; one after a tripped breaker keeps counting.
+- `forgehand_started_jobs_total` counts jobs a runner started. A job adopted after a restart is not counted again.
+- `forgehand_last_poll_timestamp_seconds` is when GitHub last answered a poll. An idle scale set polls about once a minute, so an old time means it serves nothing. It is 0 until the first answer.
 - `forgehand_prepare_failures_total{stage}` counts guests that failed to prepare (`connect_info` or `ready_command`), and `forgehand_prepare_consecutive_failures` is the run since the last that succeeded.
 - `forgehand_admission_refusals_total` counts guest creations the plugin's admission check refused.
 - `forgehand_slot_failures_total{reason}` counts slots that failed: `acquire_timeout`, `acquire`, `runner_start`, `runner_exit` or `listen_timeout`.

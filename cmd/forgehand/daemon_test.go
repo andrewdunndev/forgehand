@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1431,20 +1432,114 @@ func TestFailedSlotsAreCountedByReason(t *testing.T) {
 		_, g := r.boot(fmt.Sprintf("vm-%d", i))
 		g.exit <- 1
 	}
-	const want = `forgehand_slot_failures_total{reason="runner_exit",scaleset="example"} 3`
-	var body []byte
-	r.wait("three runner_exit failures in /metrics", func() bool {
-		if r.d.metricsAddr == "" {
-			return false
+	r.waitMetric(`forgehand_slot_failures_total{reason="runner_exit",scaleset="example"}`, "3")
+}
+
+// metric returns the value /metrics shows for series, or "" without one. It
+// needs a start the test has already seen past the listen.
+func (r *rig) metric(series string) string {
+	resp, err := http.Get("http://" + r.d.metricsAddr + "/metrics")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	for line := range strings.Lines(string(body)) {
+		if v, ok := strings.CutPrefix(line, series+" "); ok {
+			return strings.TrimSpace(v)
 		}
-		resp, err := http.Get("http://" + r.d.metricsAddr + "/metrics")
-		if err != nil {
-			return false
+	}
+	return ""
+}
+
+func (r *rig) waitMetric(series, want string) {
+	r.t.Helper()
+	r.wait(series+" "+want, func() bool { return r.metric(series) == want })
+}
+
+const (
+	waitingJobs = `forgehand_waiting_jobs{scaleset="example"}`
+	startedJobs = `forgehand_started_jobs_total{scaleset="example"}`
+	lastPoll    = `forgehand_last_poll_timestamp_seconds{scaleset="example"}`
+)
+
+func TestServingMetricsAreServedBeforeGitHubAnswers(t *testing.T) {
+	cfg := testConfig(1)
+	cfg.ListenAddress = "127.0.0.1:0"
+	r := newRig(t, cfg)
+	starting := make(chan struct{})
+	r.d.deps.newAPI = func(config.ScaleSet) (github.API, error) {
+		close(starting)
+		return hangingAPI{r.api}, nil
+	}
+	r.start()
+	<-starting
+	for _, series := range []string{waitingJobs, startedJobs, lastPoll} {
+		if got := r.metric(series); got != "0" {
+			t.Errorf("%s = %q while GitHub does not answer, want 0", series, got)
 		}
-		defer func() { _ = resp.Body.Close() }()
-		body, _ = io.ReadAll(resp.Body)
-		return strings.Contains(string(body), want)
-	})
+	}
+}
+
+func TestLastPollCountsOnlyAHandledPoll(t *testing.T) {
+	cfg := testConfig(1)
+	cfg.ListenAddress = "127.0.0.1:0"
+	r := newRig(t, cfg)
+	r.api.Session.Errs = []error{errors.New("token expired"), errors.New("token expired")}
+	r.api.Session.AcquireFn = func([]int64) ([]int64, error) { return nil, errors.New("500 server error") }
+	r.api.Session.Messages = []*scaleset.RunnerScaleSetMessage{{JobAvailableMessages: []*scaleset.JobAvailable{{}}}}
+	r.start()
+
+	r.wait("a session after two failed polls and a failed Scale", func() bool { return r.sessions() == 4 })
+	if got := r.metric(lastPoll); got != "0" {
+		t.Fatalf("%s = %q with no poll handled, want 0", lastPoll, got)
+	}
+	began := time.Now()
+	r.api.Session.Push(nil)
+	r.wait("the idle poll", func() bool { return r.metric(lastPoll) != "0" })
+	got, err := strconv.ParseFloat(r.metric(lastPoll), 64)
+	if err != nil || got < float64(began.Unix()) {
+		t.Errorf("%s = %v (%v), want the time of the poll", lastPoll, got, err)
+	}
+}
+
+func TestOnlyARequestedDrainHidesWaitingJobs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		stop func(r *rig, later func())
+		note string
+		want string
+	}{
+		{"SIGQUIT", func(r *rig, _ func()) { r.sigs <- syscall.SIGQUIT }, drainingNote, "0"},
+		{"SIGUSR1", func(r *rig, _ func()) {
+			r.boot("vm-starting") // keeps the handoff from ending at once
+			r.sigs <- syscall.SIGUSR1
+		}, handoffNote, "0"},
+		{"breaker", func(r *rig, later func()) { r.failSlots(5, later) }, "STOPPING=1\nSTATUS=draining after the failure breaker tripped", "2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("STATE_DIRECTORY", t.TempDir())
+			cfg := testConfig(1)
+			cfg.ListenAddress = "127.0.0.1:0"
+			cfg.ScaleSets[0].Autoscaler.MaxInstances = 3
+			cfg.ScaleSets[0].Autoscaler.ConnectorConfig.UseStaticCredentials = true
+			r := newRig(t, cfg)
+			later := r.manualClock()
+			r.api.Session.Info.Statistics = assigned(2)
+			r.start()
+			_, job := r.boot("vm-job")
+			job.hooks.Listening()
+			job.hooks.RunningJob()
+			r.waitMetric(waitingJobs, "1")
+			r.waitMetric(startedJobs, "1")
+
+			c.stop(r, later)
+			r.wait(c.note, func() bool { return slices.Contains(r.notified(), c.note) })
+			// More demand, so the breaker's count is one made during the drain.
+			r.api.Session.Push(&scaleset.RunnerScaleSetMessage{Statistics: assigned(3)})
+			r.waitMetric(waitingJobs, c.want)
+		})
+	}
 }
 
 const (

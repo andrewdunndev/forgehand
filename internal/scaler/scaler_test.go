@@ -160,6 +160,9 @@ type rig struct {
 	log     *eventLog
 	out     *syncWriter
 	reasons *reasonLog
+	// waiting and started hold what OnWaiting and OnJobStarted reported, under
+	// the scaler's lock.
+	waiting, started int
 }
 
 // reasonLog records the reasons of failed slots.
@@ -189,6 +192,7 @@ func newRig(t *testing.T) *rig {
 	rn := &fakeRunner{api: api, runs: map[string]*run{}, attached: map[string]*run{}, fl: fl}
 	reasons := &reasonLog{}
 	clk := &clock{t: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)}
+	r := &rig{t: t, clk: clk, api: api, session: api.Session, fl: fl, rn: rn, log: log, out: out, reasons: reasons}
 	s := New(Config{
 		MaxInstances:           2,
 		Run:                    "slot",
@@ -196,10 +200,12 @@ func newRig(t *testing.T) *rig {
 		IdleTimeout:            5 * time.Minute,
 		InstanceAcquireTimeout: 15 * time.Minute,
 		OnSlotFailed:           reasons.add,
+		OnWaiting:              func(jobs int) { r.waiting = jobs },
+		OnJobStarted:           func() { r.started++ },
 		Logger:                 hclog.New(&hclog.LoggerOptions{Output: out, Level: hclog.Debug}),
 	}, api.Session, loggedRegistry{api, log}, loggedFleet{fl, log}, rn)
 	s.now = clk.Now
-	r := &rig{t: t, s: s, clk: clk, api: api, session: api.Session, fl: fl, rn: rn, log: log, out: out, reasons: reasons}
+	r.s = s
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1917,4 +1923,65 @@ func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wantJobs evaluates once and checks what the hooks reported.
+func (r *rig) wantJobs(waiting, started int) {
+	r.t.Helper()
+	r.advance(0)
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.waiting != waiting || r.started != started {
+		r.t.Fatalf("waiting = %d, started = %d, want %d and %d", r.waiting, r.started, waiting, started)
+	}
+}
+
+func TestJobsWaitUntilARunnerTakesThem(t *testing.T) {
+	r := newRig(t)
+	r.wantJobs(0, 0)
+	r.assigned(3)
+	r.wantJobs(2, 0)
+	r.listening("vm-1")
+	r.wantJobs(2, 0)
+	r.scale(started("vm-1"))
+	r.wantJobs(1, 1)
+	r.rn.get("vm-1").hooks.RunningJob()
+	r.wantJobs(1, 1)
+	r.busy("vm-2")
+	r.wantJobs(0, 2)
+}
+
+func TestLostRunnersJobIsNeitherWaitingNorStartedAgain(t *testing.T) {
+	r := newRig(t)
+	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	r.assigned(1)
+	r.busy("vm-1")
+	r.rn.get("vm-1").exit <- result{err: ErrLost}
+	for i := 1; i <= 3; i++ {
+		r.waitFor("GitHub to be asked", func() bool { return r.removes() == i })
+		r.wantState("vm-1", Busy)
+		r.wantJobs(0, 1)
+		r.advance(probeInterval)
+	}
+}
+
+func TestReapingAndAdoptedJobsAreNotWaiting(t *testing.T) {
+	r := newRig(t)
+	r.api.SetRemoveErr(errors.New("502 bad gateway"))
+	r.assigned(1)
+	r.listening("vm-1")
+	r.advance(5 * time.Minute)
+	r.wantState("vm-1", Reaping)
+	r.wantJobs(0, 0)
+
+	r.assigned(2)
+	r.restore("old-1", "vm-2")
+	r.wantState("vm-2", Adopting)
+	r.wantJobs(0, 0)
+	r.settledAdopting("vm-2")
+	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	r.scale(nil)
+	r.wantState("vm-2", Busy)
+	r.wantState("vm-1", Busy)
+	r.wantJobs(0, 1)
 }
