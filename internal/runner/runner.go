@@ -30,6 +30,12 @@ const (
 	pollInterval = 5 * time.Second
 	diagLimit    = 16 << 10
 	lineLimit    = 64 << 10
+
+	// guardMargin leaves the daemon time to act on its own timeouts first.
+	guardMargin = 5 * time.Minute
+	// killGrace is longer than the 30s the listener allows itself after SIGTERM.
+	killGrace = time.Minute
+	guardTick = 200 * time.Millisecond
 )
 
 // JIT is the part of GitHub's API that mints a runner configuration.
@@ -49,6 +55,8 @@ type Runner struct {
 
 	lostWindow   time.Duration
 	pollInterval time.Duration
+	guardAfter   time.Duration
+	killGrace    time.Duration
 }
 
 func New(cfg config.Runner, useExternalAddr bool, jit JIT, scaleSetID int, log hclog.Logger) *Runner {
@@ -63,6 +71,8 @@ func New(cfg config.Runner, useExternalAddr bool, jit JIT, scaleSetID int, log h
 		log:          log,
 		lostWindow:   lostWindow,
 		pollInterval: pollInterval,
+		guardAfter:   time.Duration(cfg.ListenTimeout) + time.Duration(cfg.IdleTimeout) + guardMargin,
+		killGrace:    killGrace,
 	}
 }
 
@@ -76,7 +86,7 @@ func (r *Runner) Run(ctx context.Context, inst fleet.Instance, name string, hook
 		return 0, fmt.Errorf("generating the JIT config: %w", err)
 	}
 
-	return r.follow(ctx, inst, name, hooks, startScript(r.dir), strings.NewReader(jit.EncodedJITConfig+"\n"))
+	return r.follow(ctx, inst, name, hooks, startScript(r.dir, r.guardAfter, r.killGrace), strings.NewReader(jit.EncodedJITConfig+"\n"))
 }
 
 // Attach follows a runner an earlier daemon run started on inst, from the
@@ -218,15 +228,34 @@ func exitStatus(err error) (int, bool) {
 
 // startScript reads the JIT blob from stdin, starts the listener detached in
 // its own session, then follows it. The blob never reaches argv or disk.
-func startScript(dir string) string {
+//
+// A guard beside the listener stops it when no job has started by guardAfter,
+// so that it cannot take one long after the daemon died. The guard leaves for
+// good at the first job marker. It signals its own process group, which setsid
+// made and which holds only this script until a job starts: no pid is stored,
+// so none can be reused. The shell traps SIGTERM to outlive the listener and
+// record its exit code. Counting ticks keeps a clock step from ending the wait.
+func startScript(dir string, guardAfter, killGrace time.Duration) string {
 	return fmt.Sprintf(`cd %s || exit 1
 IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
 export ACTIONS_RUNNER_INPUT_JITCONFIG
 export ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 rm -f runner.pid runner.exit
 : > runner.log
-(setsid sh -c 'echo $$ > runner.pid; bin/Runner.Listener run --once; echo $? > runner.exit' > runner.log 2>&1 < /dev/null &)
-`, quote(dir)) + followBody
+(setsid sh -c 'echo $$ > runner.pid
+trap : TERM
+(trap : TERM
+i=0
+while [ ! -e runner.exit ]; do
+  case $(cat runner.log) in *"%s"*) exit;; esac
+  if [ "$i" -eq %d ]; then echo "forgehand: no job started within %s, stopping the runner"; kill -TERM 0; fi
+  if [ "$i" -eq %d ]; then echo "forgehand: the runner ignored SIGTERM, killing it"; kill -KILL 0; fi
+  i=$((i + 1))
+  sleep %g
+done) &
+bin/Runner.Listener run --once
+echo $? > runner.exit' > runner.log 2>&1 < /dev/null &)
+`, quote(dir), markerRunning, guardAfter/guardTick, guardAfter, (guardAfter+killGrace)/guardTick, guardTick.Seconds()) + followBody
 }
 
 func followScript(dir string) string {
