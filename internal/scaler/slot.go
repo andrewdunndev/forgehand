@@ -48,6 +48,7 @@ type slot struct {
 	inst   fleet.Instance
 
 	acquired  bool
+	started   bool
 	reaping   bool
 	timedOut  bool
 	exited    bool

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -73,6 +74,10 @@ type daemon struct {
 	metricsAddr                string
 	metricsSrv                 *http.Server
 	now                        func() time.Time
+	serving                    map[string]*serving
+	// drainRequested is set once a signal asked for a drain or handoff, which
+	// leaves waiting jobs to others on purpose.
+	drainRequested atomic.Bool
 
 	notifyMu      sync.Mutex
 	notifyStopped bool
@@ -118,6 +123,7 @@ type unit struct {
 	sessions    *sessions
 	fleet       fleet.Fleet
 	scaler      *scaler.Scaler
+	serving     *serving
 	log         hclog.Logger
 	d           *daemon
 	listened    chan struct{}
@@ -157,6 +163,7 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 		cfg:       cfg,
 		api:       api,
 		set:       set,
+		serving:   d.serving[cfg.Name],
 		sessions:  &sessions{},
 		log:       log,
 		d:         d,
@@ -189,6 +196,13 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 		Logger:                 log,
 		Now:                    d.now,
 		OnSlotFailed:           onFailed,
+		OnJobStarted:           u.serving.started.Inc,
+		OnWaiting: func(jobs int) {
+			if d.drainRequested.Load() {
+				jobs = 0
+			}
+			u.serving.waiting.Set(float64(jobs))
+		},
 	}, u.sessions, api, u.fleet, d.deps.newRunner(cfg, api, set.ID, log))
 	return u, nil
 }
@@ -251,7 +265,7 @@ func (u *unit) listenOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return l.Run(ctx, u.scaler)
+	return l.Run(ctx, polled{u.scaler, u.serving.lastPoll})
 }
 
 // run serves every scale set until a signal arrives, a scale set's failure
@@ -275,6 +289,12 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		return err
 	}
 	defer closeMetrics()
+	d.serving = map[string]*serving{}
+	for _, s := range d.cfg.ScaleSets {
+		if d.serving[s.Name], err = newServing(metrics, s.Name); err != nil {
+			return err
+		}
+	}
 
 	var units []*unit
 	fatal := make(chan error, len(d.cfg.ScaleSets))
@@ -290,6 +310,7 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		if interrupted != nil {
 			d.log.Info("signal received during startup", "signal", interrupted)
 			if interrupted == syscall.SIGQUIT {
+				d.drainRequested.Store(true)
 				d.announceStopping("draining")
 				_, err = d.drain(units, sigs, fatal, false)
 			} else {
@@ -331,6 +352,7 @@ wait:
 			d.log.Info("signal received", "signal", sig)
 			switch sig {
 			case syscall.SIGQUIT:
+				d.drainRequested.Store(true)
 				d.announceStopping("draining")
 				_, err = d.drain(units, sigs, fatal, false)
 				break wait
@@ -339,6 +361,7 @@ wait:
 					d.log.Error("ignoring SIGUSR1: handing off needs use_static_credentials on every scale set")
 					continue
 				}
+				d.drainRequested.Store(true)
 				d.announceStopping("handing off")
 				var forced bool
 				forced, err = d.drain(units, sigs, fatal, true)

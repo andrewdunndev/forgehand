@@ -1,5 +1,6 @@
 test:
     go test -race -p 4 ./...
+    promtool test rules examples/alerts_test.yml
 
 build:
     go build -o bin/ ./...

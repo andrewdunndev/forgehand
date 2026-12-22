@@ -1,0 +1,29 @@
+# Prometheus alerts for a CI host that is up but serves nothing. Set the two
+# job names to your own, and delete the rule for a daemon you do not run.
+groups:
+  - name: ci-not-serving
+    rules:
+      # Jobs wait and none started, GitHub answers no polls, or the daemon is
+      # down. A host that is only full pages too. The 5 minute windows bridge
+      # restarts.
+      - alert: ForgehandNotServing
+        for: 30m
+        expr: |
+          (max_over_time(forgehand_waiting_jobs[5m]) > 0
+             unless increase(forgehand_started_jobs_total[5m]) > 0)
+          or time() - max_over_time(forgehand_last_poll_timestamp_seconds[5m]) > 300
+          or max_over_time(up{job="forgehand"}[5m]) == 0
+
+      # The same for gitlab-runner with a fleeting plugin. The runner label
+      # leaves out forgehand's own fleeting series. The acquire series does not
+      # exist before the first VM, hence unless and not == 0. The "other"
+      # failures are a plugin that cannot start.
+      - alert: GitlabRunnerNotServing
+        for: 30m
+        expr: |
+          (max_over_time(fleeting_taskscaler_tasks{state="pending", runner!=""}[5m]) > 0
+             unless ignoring(state, operation)
+             increase(fleeting_taskscaler_task_operations_total{operation="acquire", runner!=""}[5m]) > 0)
+          or min_over_time(gitlab_runner_worker_healthy[5m]) == 0
+          or increase(gitlab_runner_worker_processing_failures_total{failure_type="other"}[5m]) > 0
+          or max_over_time(up{job="gitlab-runner"}[5m]) == 0

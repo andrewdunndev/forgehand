@@ -2,3 +2,4 @@
 go = "1.27.5"
 just = "1.60.0"
 golangci-lint = "2.16.0"
+promtool = "3.17.0"
