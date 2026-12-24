@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +256,33 @@ func TestExampleConfigLoads(t *testing.T) {
 	s := cfg.ScaleSets[0]
 	if len(cfg.ScaleSets) != 1 || s.Autoscaler.ConnectorConfig.Protocol != "ssh" || len(s.Autoscaler.Policy) != 1 || cfg.ListenAddress != "127.0.0.1:9253" {
 		t.Errorf("example config = %+v", cfg)
+	}
+}
+
+// TestExampleHardwareLoads takes one comment level off the hardware classes at
+// the end of the example, as its reader would.
+func TestExampleHardwareLoads(t *testing.T) {
+	data, err := os.ReadFile("../../examples/forgehand.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example, hardware, ok := strings.Cut(string(data), "from each line of its block.\n")
+	if !ok {
+		t.Fatal("the example no longer introduces its hardware classes")
+	}
+	hardware = regexp.MustCompile(`(?m)^# ?`).ReplaceAllString(hardware, "")
+	cfg, err := Parse([]byte(example + "\n" + hardware))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ScaleSets) != 3 {
+		t.Fatalf("got %d scale sets, want 3", len(cfg.ScaleSets))
+	}
+	for _, s := range cfg.ScaleSets {
+		filter, _ := s.Autoscaler.PluginConfig["nwfilter_parameters"].(map[string]any)
+		if s.Autoscaler.PluginConfig["nwfilter"] != "clean-traffic" || filter["CTRL_IP_LEARNING"] != "dhcp" || filter["DHCPSERVER"] == nil {
+			t.Errorf("%s: guests could take each other's address: %v", s.Name, s.Autoscaler.PluginConfig)
+		}
 	}
 }
 

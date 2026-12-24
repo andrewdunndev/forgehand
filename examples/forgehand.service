@@ -11,8 +11,7 @@ StartLimitBurst=5
 # READY=1 comes once every scale set holds a message session. A start that gets
 # no further is killed at TimeoutStartSec and restarted, so a start that fails
 # never reads as active, and a drain or handoff reads as deactivating.
-# A binary that predates readiness never sends READY and is killed at
-# TimeoutStartSec, so ship the unit and the binary together.
+# Update the unit and the binary together.
 Type=notify
 TimeoutStartSec=10min
 ExecStart=/usr/local/bin/forgehand run -c %h/.config/forgehand/forgehand.toml
@@ -24,7 +23,8 @@ RestartSec=5s
 # longest job you allow, or that job is killed mid-run.
 KillSignal=SIGQUIT
 # SIGQUIT must reach only the daemon; the plugin child survives the drain.
-# Upgrades use SIGUSR1 to the main process instead; see the README.
+# Upgrades use SIGUSR1 to the main process instead; see
+# docs/operations.md.
 KillMode=mixed
 TimeoutStopSec=6h30min
 
