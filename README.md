@@ -129,6 +129,7 @@ Keys whose defaults forgehand sets itself:
 
 In case the daemon dies and stays down, the guest itself stops a runner that has started no job within
 `listen_timeout` + `idle_timeout` + 5 minutes of its start, and `runner.log` in `runner.dir` says so.
+That time is a minimum: the guard counts short sleeps, so on a slow machine it acts later.
 If `plugin_config` sets the libvirt plugin's `reap_after` to that sum or less, `check` and the startup log warn: once the daemon is dead, the reaper could delete the VM of a job that has just started.
 A runner that has started a job is left alone.
 
