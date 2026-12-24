@@ -629,8 +629,12 @@ func (s *Scaler) attached(sl *slot, code int, err error) {
 	}
 }
 
+// ExitVersionRetired is what the runner exits with when GitHub refuses its
+// version.
+const ExitVersionRetired = 7
+
 func exitCause(code int) string {
-	if code == 7 {
+	if code == ExitVersionRetired {
 		return "runner retired: bump the golden's runner pin"
 	}
 	return fmt.Sprintf("exit code %d: check the runner log in the guest", code)

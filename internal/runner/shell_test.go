@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,7 @@ import (
 type shellGuest struct {
 	dir  string
 	path string
+	env  []string // added to PATH; nil passes the test's own environment on
 }
 
 func newShellGuest(t *testing.T, listener string) *shellGuest {
@@ -90,7 +92,11 @@ func (g *shellGuest) wantNothingRunning(t *testing.T) {
 
 func (g *shellGuest) serve(_ int, ctx context.Context, opts connector.RunOptions) error {
 	cmd := exec.CommandContext(ctx, "sh", "-c", opts.Command)
-	cmd.Env = append(os.Environ(), "PATH="+g.path)
+	env := g.env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = append(slices.Clone(env), "PATH="+g.path)
 	cmd.Stdin, cmd.Stdout = opts.Stdin, opts.Stdout
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
