@@ -37,9 +37,6 @@ const (
 	startRetries  = 7
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
-	// reapStartWindow is how late a job may start in the libvirt plugin's
-	// advice for reap_after.
-	reapStartWindow = 30 * time.Minute
 )
 
 // deps are the outside world the daemon is built on.
@@ -629,17 +626,19 @@ func (d *daemon) check(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-// reapWarning says that a job can start later than the plugin's advice for
-// reap_after allows, so that the reaper could delete its VM while it runs. It
-// is empty when reap_after is unset or the timeouts are within the advice.
+// reapWarning says that a job can start after its VM's lease ran out, so that
+// the libvirt plugin's reaper could delete the VM under it once the daemon is
+// dead. It is empty when reap_after is unset or longer than the guard allows a
+// runner to wait. A value that is no duration is the plugin's to refuse.
 func reapWarning(cfg config.ScaleSet) string {
-	reapAfter, ok := cfg.Autoscaler.PluginConfig["reap_after"]
+	set, _ := cfg.Autoscaler.PluginConfig["reap_after"].(string)
+	reapAfter, err := time.ParseDuration(set)
 	late := runner.GuardAfter(cfg.Runner)
-	if !ok || reapAfter == "" || late <= reapStartWindow {
+	if err != nil || reapAfter > late {
 		return ""
 	}
-	return fmt.Sprintf("plugin_config.reap_after is %v, but with listen_timeout %s and idle_timeout %s a job can start up to %s after its VM is handed out, not the %s the plugin's advice assumes: raise reap_after to at least the longest job plus %s",
-		reapAfter, time.Duration(cfg.Runner.ListenTimeout), time.Duration(cfg.Runner.IdleTimeout), late, reapStartWindow, late)
+	return fmt.Sprintf("plugin_config.reap_after is %s, but with listen_timeout %s and idle_timeout %s a job can start up to %s after its VM is handed out: raise reap_after to at least the longest job plus %s",
+		set, time.Duration(cfg.Runner.ListenTimeout), time.Duration(cfg.Runner.IdleTimeout), late, late)
 }
 
 func (d *daemon) checkLocal(cfg config.ScaleSet, out io.Writer) error {

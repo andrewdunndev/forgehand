@@ -198,10 +198,13 @@ func TestReapWarning(t *testing.T) {
 		plugin       map[string]any
 		want         []string
 	}{
-		{"over 30 minutes", 20, 6, map[string]any{"reap_after": "6h30m"}, []string{"reap_after is 6h30m", "listen_timeout 20m0s", "idle_timeout 6m0s", "31m0s", "raise reap_after"}},
-		{"exactly 30 minutes", 20, 5, map[string]any{"reap_after": "6h30m"}, nil},
+		{"shorter than the guard", 20, 6, map[string]any{"reap_after": "15m"}, []string{"reap_after is 15m", "listen_timeout 20m0s", "idle_timeout 6m0s", "31m0s", "raise reap_after"}},
+		{"as long as the guard", 20, 6, map[string]any{"reap_after": "31m"}, []string{"reap_after is 31m"}},
+		{"raised as advised", 20, 6, map[string]any{"reap_after": "6h31m"}, nil},
+		{"longer than the guard", 20, 6, map[string]any{"reap_after": "31m1s"}, nil},
 		{"no reap_after", 20, 6, map[string]any{"name_prefix": "ci-"}, nil},
 		{"empty reap_after", 20, 6, map[string]any{"reap_after": ""}, nil},
+		{"not a duration", 20, 6, map[string]any{"reap_after": 15}, nil},
 		{"no plugin_config", 20, 6, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
