@@ -622,7 +622,8 @@ func newGuestKey(t *testing.T) guestKey {
 	wire = append(append(wire, 0, 0, 0, byte(len(public))), public...)
 	return guestKey{
 		private: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
-		install: "echo '" + kind + " " + base64.StdEncoding.EncodeToString(wire) + "' >> /root/.ssh/authorized_keys\n",
+		// The plugin's key is already there, with no newline after it.
+		install: "printf '\\n%s\\n' '" + kind + " " + base64.StdEncoding.EncodeToString(wire) + "' >> /root/.ssh/authorized_keys\n",
 	}
 }
 
