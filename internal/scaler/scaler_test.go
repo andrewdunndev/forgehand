@@ -511,7 +511,7 @@ func TestRetiredRunnerNamesThePinInTheCause(t *testing.T) {
 	r.listening("vm-1")
 	r.exit("vm-1", 7)
 	r.wantState("vm-1", Failed)
-	if !strings.Contains(r.logged(), "runner retired: bump the golden's runner pin") {
+	if !strings.Contains(r.logged(), "runner retired: update actions/runner in the guest image") {
 		t.Fatalf("log lacks the retirement cause:\n%s", r.logged())
 	}
 }
@@ -786,8 +786,8 @@ func TestRunnerNeverListeningFailsWithinListenTimeoutAfterDiag(t *testing.T) {
 	if r.rn.diagCalls != 1 || r.rn.releasedAt != 0 {
 		t.Fatalf("diag called %d times, with %d releases before it; want once, before the VM went", r.rn.diagCalls, r.rn.releasedAt)
 	}
-	if !strings.Contains(r.logged(), "Runner connect error: 401") {
-		t.Fatalf("diag tail not logged:\n%s", r.logged())
+	if !strings.Contains(r.logged(), `(full diag logged above at 'runner never listened'): Runner connect error: 401`) {
+		t.Fatalf("cause lacks the diag tail:\n%s", r.logged())
 	}
 }
 
@@ -803,7 +803,7 @@ func TestRunnerExitBeforeListeningLogsDiagBeforeTheVMGoes(t *testing.T) {
 		t.Fatalf("diag called %d times, with %d releases before it; want once, before the VM went", r.rn.diagCalls, r.rn.releasedAt)
 	}
 	out := r.logged()
-	for _, want := range []string{"runner exited", "Runner connect error: 401", "cause=\"runner exited before it was listening: exit code 2: check the runner log in the guest: three | Runner connect error: 401 | last line\""} {
+	for _, want := range []string{"runner exited", "Runner connect error: 401", `exit code 2 (full diag logged above at 'runner exited'): three | Runner connect error: 401 | last line`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log lacks %q:\n%s", want, out)
 		}

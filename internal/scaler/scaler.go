@@ -516,14 +516,15 @@ func (s *Scaler) exitDiag(sl *slot) string {
 	return diag
 }
 
-// diagTail renders the last lines of diag for a failure cause.
-func diagTail(diag string) string {
+// diagTail renders the last lines of diag for a failure cause and names the log
+// line that has all of it, since the VM is gone by the time the cause is logged.
+func diagTail(line, diag string) string {
 	lines := strings.Split(strings.TrimSpace(diag), "\n")
 	if len(lines) > diagTailLines {
 		lines = lines[len(lines)-diagTailLines:]
 	}
 	if tail := strings.Join(lines, " | "); tail != "" {
-		return ": " + tail
+		return fmt.Sprintf(" (full diag logged above at '%s'): %s", line, tail)
 	}
 	return ""
 }
@@ -554,9 +555,9 @@ func (s *Scaler) exited(sl *slot, code int, err error, diag string) {
 	}
 	switch sl.state {
 	case Starting:
-		s.fail(sl, "runner_exit", "runner exited before it was listening: "+exitCause(code)+diagTail(diag))
+		s.fail(sl, "runner_exit", "runner exited before it was listening: "+exitCause(code)+diagTail("runner exited", diag))
 	case Listening:
-		s.fail(sl, "runner_exit", "runner exited while idle: "+exitCause(code)+diagTail(diag))
+		s.fail(sl, "runner_exit", "runner exited while idle: "+exitCause(code)+diagTail("runner exited", diag))
 	}
 }
 
@@ -635,9 +636,9 @@ const ExitVersionRetired = 7
 
 func exitCause(code int) string {
 	if code == ExitVersionRetired {
-		return "runner retired: bump the golden's runner pin"
+		return "runner retired: update actions/runner in the guest image"
 	}
-	return fmt.Sprintf("exit code %d: check the runner log in the guest", code)
+	return fmt.Sprintf("exit code %d", code)
 }
 
 func (s *Scaler) jobStarted(name string) {
@@ -758,7 +759,7 @@ func (s *Scaler) listenTimeout(sl *slot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sl.state == Starting {
-		s.fail(sl, "listen_timeout", "runner not listening within listen_timeout: check the runner log in the guest and the golden's runner pin")
+		s.fail(sl, "listen_timeout", "runner not listening within listen_timeout: if GitHub refused its version, update actions/runner in the guest image"+diagTail("runner never listened", diag))
 		s.evaluate()
 	}
 }
