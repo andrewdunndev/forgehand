@@ -11,6 +11,36 @@
         "gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus"
       ],
       "groupName": "gitlab fleeting modules"
+    },
+    {
+      "description": "The actions runner gets its own MR: one that fails the runner-release job must not hold back the grouped updates.",
+      "matchPackageNames": ["actions/runner"],
+      "groupName": null
+    },
+    {
+      "description": "A new hash for the version already pinned means that the published archive was replaced. No MR takes it: the job fails until someone has looked.",
+      "matchPackageNames": ["actions/runner"],
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
     }
-  ]
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The actions runner that the runner-release job tests: version and hash move together. The comment is the shared preset's convention, whose own manager reads Containerfiles only.",
+      "managerFilePatterns": ["/^\\.gitlab-ci\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>custom\\.actions-runner) depName=(?<depName>\\S+)\\s+RUNNER_VERSION: (?<currentValue>\\S+)\\s+RUNNER_SHA256: (?<currentDigest>[a-f0-9]{64})"
+      ]
+    }
+  ],
+  "customDatasources": {
+    "actions-runner": {
+      "description": "Stable actions/runner releases with the SHA-256 that GitHub publishes for the linux x64 archive. The github-releases datasource gives no such hash, and github-release-attachments downloads the archives of a release to find one. A release without a published hash is not offered.",
+      "defaultRegistryUrlTemplate": "https://api.github.com/repos/actions/runner/releases?per_page=30",
+      "transformTemplates": [
+        "{\"sourceUrl\": \"https://github.com/actions/runner\", \"releases\": [$[prerelease = false].assets[name ~> /^actions-runner-linux-x64-[0-9.]+[.]tar[.]gz$/ and digest != null].{\"version\": $substringBefore($substringAfter(name, \"-linux-x64-\"), \".tar.gz\"), \"releaseTimestamp\": created_at, \"digest\": $substringAfter(digest, \"sha256:\")}]}"
+      ]
+    }
+  }
 }

@@ -24,6 +24,13 @@ just build   bin/forgehand
 
 Run `just lint` and `just test` before opening a merge request.
 
+CI also starts a real actions runner against a stand-in for GitHub. To do the
+same, unpack a runner release for your machine and name its directory:
+
+```
+FORGEHAND_RUNNER_RELEASE=/path/to/runner go test -v -run TestRunnerRelease ./internal/runner/
+```
+
 ## Conventions
 
 - Errors say what to do next, not only what went wrong.

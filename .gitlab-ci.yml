@@ -68,6 +68,26 @@ test:
     - go vet ./...
     - go test -race ./...
 
+# Fails when a new actions runner no longer prints or does what forgehand relies
+# on. Renovate moves the version and its hash together (renovate.json).
+runner-release:
+  extends: test
+  # The runner's .NET loads OpenSSL 3, which trixie has.
+  image: mirror.gcr.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+  variables:
+    GOTOOLCHAIN: auto
+    # renovate: datasource=custom.actions-runner depName=actions/runner
+    RUNNER_VERSION: 2.339.1
+    RUNNER_SHA256: 54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
+  script:
+    - export FORGEHAND_RUNNER_RELEASE=$(mktemp -d)
+    - curl -fsSL --proto '=https' --retry 3 -o runner.tar.gz "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
+    - echo "$RUNNER_SHA256  runner.tar.gz" | sha256sum -c
+    - tar -xzf runner.tar.gz -C "$FORGEHAND_RUNNER_RELEASE"
+    - go test -count=1 -v -run '^TestRunnerRelease$' ./internal/runner/ | tee release.log
+    # A skipped or renamed test must not pass.
+    - grep -q '^--- PASS. TestRunnerRelease ' release.log
+
 alerts:
   stage: test
   image:
