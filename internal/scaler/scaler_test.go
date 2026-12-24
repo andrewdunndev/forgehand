@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -933,35 +934,37 @@ func (r *rig) run() (tripped <-chan error, stop func()) {
 }
 
 func TestATrippedBreakerKeepsTheTimersRunning(t *testing.T) {
-	r := newRig(t)
-	tripped, _ := r.run()
-	r.assigned(2)
-	r.busy("job")
-	for i := 1; i <= breakerLimit; i++ {
-		name := fmt.Sprintf("vm-%d", i)
-		r.boot(name)
-		r.exit(name, 9)
-		r.wantState(name, Failed)
-		r.advance(15 * time.Minute)
-	}
-	select {
-	case err := <-tripped:
-		if !strings.Contains(err.Error(), "exit code 9") {
-			t.Fatalf("tripped with %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		tripped, _ := r.run()
+		r.assigned(2)
+		r.busy("job")
+		for i := 1; i <= breakerLimit; i++ {
+			name := fmt.Sprintf("vm-%d", i)
+			r.boot(name)
+			r.exit(name, 9)
+			r.wantState(name, Failed)
+			r.advance(15 * time.Minute)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the breaker did not trip")
-	}
+		select {
+		case err := <-tripped:
+			if !strings.Contains(err.Error(), "exit code 9") {
+				t.Fatalf("tripped with %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the breaker did not trip")
+		}
 
-	// Only the completion grace ends this slot, and only a timer applies it.
-	r.exit("job", 0)
-	r.waitFor("the exit", func() bool {
-		r.s.mu.Lock()
-		defer r.s.mu.Unlock()
-		return r.s.find("job").exited
+		// Only the completion grace ends this slot, and only a timer applies it.
+		r.exit("job", 0)
+		r.waitFor("the exit", func() bool {
+			r.s.mu.Lock()
+			defer r.s.mu.Unlock()
+			return r.s.find("job").exited
+		})
+		r.clk.advance(completionGrace)
+		r.wantState("job", Done)
 	})
-	r.clk.advance(completionGrace)
-	r.wantState("job", Done)
 }
 
 func TestATrippedBreakerStopsAcquiringJobs(t *testing.T) {
@@ -984,62 +987,66 @@ func TestATrippedBreakerStopsAcquiringJobs(t *testing.T) {
 }
 
 func TestFiveFailuresInARowStopSpawningAndReportTheCause(t *testing.T) {
-	r := newRig(t)
-	tripped, _ := r.run()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		tripped, _ := r.run()
 
-	r.assigned(1)
-	for i := 1; i <= breakerLimit; i++ {
-		name := fmt.Sprintf("vm-%d", i)
-		r.boot(name)
-		r.exit(name, 9)
-		r.wantState(name, Failed)
-		r.advance(15 * time.Minute)
-	}
-	select {
-	case err := <-tripped:
-		if !strings.Contains(err.Error(), "exit code 9") {
-			t.Fatalf("tripped with %v, want an error naming the last cause", err)
+		r.assigned(1)
+		for i := 1; i <= breakerLimit; i++ {
+			name := fmt.Sprintf("vm-%d", i)
+			r.boot(name)
+			r.exit(name, 9)
+			r.wantState(name, Failed)
+			r.advance(15 * time.Minute)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the breaker did not trip")
-	}
-	if got := r.slotCount(); got != breakerLimit {
-		t.Fatalf("slots = %d, want spawning stopped at %d", got, breakerLimit)
-	}
+		select {
+		case err := <-tripped:
+			if !strings.Contains(err.Error(), "exit code 9") {
+				t.Fatalf("tripped with %v, want an error naming the last cause", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the breaker did not trip")
+		}
+		if got := r.slotCount(); got != breakerLimit {
+			t.Fatalf("slots = %d, want spawning stopped at %d", got, breakerLimit)
+		}
+	})
 }
 
 func TestDrainRemovesListeningAtOnceAndWaitsForBusy(t *testing.T) {
-	r := newRig(t)
-	r.assigned(2)
-	r.busy("vm-1")
-	r.listening("vm-2")
-	r.assigned(3)
-	r.waitFor("nothing blocked", func() bool { return len(r.fl.Waiting()) == 0 })
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(2)
+		r.busy("vm-1")
+		r.listening("vm-2")
+		r.assigned(3)
+		r.waitFor("nothing blocked", func() bool { return len(r.fl.Waiting()) == 0 })
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	r.wantState("vm-2", Done)
-	r.wantReleased(1)
-	if got := r.stateOfRunner("vm-1"); got != Busy {
-		t.Fatalf("busy slot is %s", got)
-	}
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned with a BUSY slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-
-	r.scale(completed("vm-1"))
-	r.exit("vm-1", 0)
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		r.wantState("vm-2", Done)
+		r.wantReleased(1)
+		if got := r.stateOfRunner("vm-1"); got != Busy {
+			t.Fatalf("busy slot is %s", got)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return")
-	}
-	r.wantReleased(2)
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned with a BUSY slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		r.scale(completed("vm-1"))
+		r.exit("vm-1", 0)
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return")
+		}
+		r.wantReleased(2)
+	})
 }
 
 func TestDrainCancelsAcquiringSlotsAndStopsSpawning(t *testing.T) {
@@ -1076,27 +1083,29 @@ func TestStopCountsTheSlotsADrainCancelledWhileWaitingForAVM(t *testing.T) {
 }
 
 func TestStopCancelsEverySlotWithinTheBound(t *testing.T) {
-	r := newRig(t)
-	r.assigned(2)
-	r.busy("vm-1")
-	r.waitFor("second Acquire", func() bool { return len(r.fl.Waiting()) == 1 })
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(2)
+		r.busy("vm-1")
+		r.waitFor("second Acquire", func() bool { return len(r.fl.Waiting()) == 1 })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	start := time.Now()
-	if err := r.s.Stop(ctx); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
-	if time.Since(start) > time.Second {
-		t.Fatalf("Stop took %s", time.Since(start))
-	}
-	if got := r.live(); got != 0 {
-		t.Fatalf("live = %d after Stop", got)
-	}
-	if got := r.stateOfRunner("vm-1"); got != Cancelled {
-		t.Fatalf("busy slot is %s, want CANCELLED", got)
-	}
-	r.wantReleased(1)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := r.s.Stop(ctx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if took := time.Since(start); took != 0 {
+			t.Fatalf("Stop took %s with nothing to wait for", took)
+		}
+		if got := r.live(); got != 0 {
+			t.Fatalf("live = %d after Stop", got)
+		}
+		if got := r.stateOfRunner("vm-1"); got != Cancelled {
+			t.Fatalf("busy slot is %s, want CANCELLED", got)
+		}
+		r.wantReleased(1)
+	})
 }
 
 func TestStopRemovesRegistrationsOfRunnersThatAreNotBusy(t *testing.T) {
@@ -1157,27 +1166,29 @@ func (r *rig) grantOccupied(name string) {
 }
 
 func TestRunnerExistsDoesNotCountTowardBreaker(t *testing.T) {
-	r := newRig(t)
-	r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
-	r.api.RejectDuplicates = true
-	r.api.SetRemoveErr(scaleset.JobStillRunningError)
-	tripped, stop := r.run()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
+		r.api.RejectDuplicates = true
+		r.api.SetRemoveErr(scaleset.JobStillRunningError)
+		tripped, stop := r.run()
 
-	r.assigned(1)
-	for i := 1; i <= 2*breakerLimit; i++ {
-		r.grantOccupied("vm-1")
-		r.wantReleased(i)
-		r.advance(occupiedBackoff)
-	}
-	stop()
-	if len(tripped) != 0 {
-		t.Fatalf("tripped with %v: an occupied name is not a slot failure", <-tripped)
-	}
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	if r.s.failures != 0 {
-		t.Fatalf("failures = %d, want 0", r.s.failures)
-	}
+		r.assigned(1)
+		for i := 1; i <= 2*breakerLimit; i++ {
+			r.grantOccupied("vm-1")
+			r.wantReleased(i)
+			r.advance(occupiedBackoff)
+		}
+		stop()
+		if len(tripped) != 0 {
+			t.Fatalf("tripped with %v: an occupied name is not a slot failure", <-tripped)
+		}
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		if r.s.failures != 0 {
+			t.Fatalf("failures = %d, want 0", r.s.failures)
+		}
+	})
 }
 
 func TestRunnerExistsBackoffIsFlatAndRecovers(t *testing.T) {
@@ -1452,119 +1463,127 @@ func TestSlotKeysNeverMeetARestoredKey(t *testing.T) {
 }
 
 func TestDrainWaitsForAdoptingSlotsToClassify(t *testing.T) {
-	r := newRig(t)
-	r.api.SetRemoveErr(errors.New("502"))
-	r.restore("old-1", "vm-1")
-	r.settledAdopting("vm-1")
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.api.SetRemoveErr(errors.New("502"))
+		r.restore("old-1", "vm-1")
+		r.settledAdopting("vm-1")
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned with an ADOPTING slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	if got := r.stateOfRunner("vm-1"); got != Adopting {
-		t.Fatalf("slot is %s, want ADOPTING", got)
-	}
-
-	r.api.SetRemoveErr(nil)
-	r.scale(nil)
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned with an ADOPTING slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return once the slot classified")
-	}
-	r.wantReleased(1)
+		if got := r.stateOfRunner("vm-1"); got != Adopting {
+			t.Fatalf("slot is %s, want ADOPTING", got)
+		}
+
+		r.api.SetRemoveErr(nil)
+		r.scale(nil)
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return once the slot classified")
+		}
+		r.wantReleased(1)
+	})
 }
 
 func TestDrainWaitsForAdoptedBusyJob(t *testing.T) {
-	r := newRig(t)
-	r.api.SetRemoveErr(scaleset.JobStillRunningError)
-	r.restore("old-1", "vm-1")
-	r.wantState("vm-1", Busy)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.api.SetRemoveErr(scaleset.JobStillRunningError)
+		r.restore("old-1", "vm-1")
+		r.wantState("vm-1", Busy)
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned with a BUSY adopted slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.scale(completed("vm-1"))
-	r.follow("vm-1", result{})
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned with a BUSY adopted slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return")
-	}
-	r.wantReleased(1)
+		r.scale(completed("vm-1"))
+		r.follow("vm-1", result{})
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return")
+		}
+		r.wantReleased(1)
+	})
 }
 
 func TestDrainWaitsForTheRestoreAndAdoptsWhatItFinds(t *testing.T) {
-	r := newRig(t)
-	r.fl.SetRestoring(true)
-	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.fl.SetRestoring(true)
+		r.api.SetRemoveErr(scaleset.JobStillRunningError)
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned while the restore was under way: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-
-	r.restore("old-1", "vm-1")
-	r.wantState("vm-1", Busy)
-	r.fl.SetRestoring(false)
-	r.advance(time.Second)
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned with the adopted job running: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.scale(completed("vm-1"))
-	r.follow("vm-1", result{})
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned while the restore was under way: %v", err)
+		case <-time.After(20 * time.Millisecond):
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return")
-	}
+
+		r.restore("old-1", "vm-1")
+		r.wantState("vm-1", Busy)
+		r.fl.SetRestoring(false)
+		r.advance(time.Second)
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned with the adopted job running: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		r.scale(completed("vm-1"))
+		r.follow("vm-1", result{})
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return")
+		}
+	})
 }
 
 func TestDrainWaitsForReapingSlots(t *testing.T) {
-	r := newRig(t)
-	r.assigned(1)
-	r.listening("vm-1")
-	r.api.SetRemoveErr(errors.New("502"))
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(1)
+		r.listening("vm-1")
+		r.api.SetRemoveErr(errors.New("502"))
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	r.wantState("vm-1", Reaping)
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned with a REAPING slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.api.SetRemoveErr(nil)
-	r.scale(nil)
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		r.wantState("vm-1", Reaping)
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned with a REAPING slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return once the runner was removed")
-	}
+		r.api.SetRemoveErr(nil)
+		r.scale(nil)
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return once the runner was removed")
+		}
+	})
 }
 
 func TestStopCancelsAdoptedSlotsAndRemovesTheirRegistrations(t *testing.T) {
@@ -1638,27 +1657,29 @@ func TestAdoptedBusyRunnerThatEndedIsReapedOnceGitHubForgetsIt(t *testing.T) {
 }
 
 func TestDrainReturnsWhenTheRestoreEndsWithNothingToAdopt(t *testing.T) {
-	r := newRig(t)
-	r.fl.SetRestoring(true)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.fl.SetRestoring(true)
 
-	drained := make(chan error, 1)
-	go func() { drained <- r.s.Drain(context.Background()) }()
-	select {
-	case err := <-drained:
-		t.Fatalf("Drain returned while the restore was under way: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-
-	r.fl.SetRestoring(false)
-	r.advance(time.Second)
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatal(err)
+		drained := make(chan error, 1)
+		go func() { drained <- r.s.Drain(context.Background()) }()
+		select {
+		case err := <-drained:
+			t.Fatalf("Drain returned while the restore was under way: %v", err)
+		case <-time.After(20 * time.Millisecond):
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not return after the restore ended with nothing to adopt")
-	}
+
+		r.fl.SetRestoring(false)
+		r.advance(time.Second)
+		select {
+		case err := <-drained:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Drain did not return after the restore ended with nothing to adopt")
+		}
+	})
 }
 
 func (r *rig) removes() int {
@@ -1753,107 +1774,117 @@ func waitHandoff(t *testing.T, ch <-chan error, what string) {
 }
 
 func TestHandoffReturnsWithBusySlotsAndKeepsTheirVMs(t *testing.T) {
-	r := newRig(t)
-	r.assigned(2)
-	r.busy("vm-1")
-	r.listening("vm-2")
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(2)
+		r.busy("vm-1")
+		r.listening("vm-2")
 
-	handoff := make(chan error, 1)
-	go func() { handoff <- r.s.Handoff(context.Background()) }()
-	waitHandoff(t, handoff, "Handoff did not return with only a BUSY slot left")
+		handoff := make(chan error, 1)
+		go func() { handoff <- r.s.Handoff(context.Background()) }()
+		waitHandoff(t, handoff, "Handoff did not return with only a BUSY slot left")
 
-	if got := r.stateOfRunner("vm-1"); got != Busy {
-		t.Errorf("busy slot is %s", got)
-	}
-	if got := r.stateOfRunner("vm-2"); got != Done {
-		t.Errorf("listening slot is %s, want DONE", got)
-	}
-	r.wantReleased(1)
+		if got := r.stateOfRunner("vm-1"); got != Busy {
+			t.Errorf("busy slot is %s", got)
+		}
+		if got := r.stateOfRunner("vm-2"); got != Done {
+			t.Errorf("listening slot is %s, want DONE", got)
+		}
+		r.wantReleased(1)
+	})
 }
 
 func TestHandoffWaitsForEverySlotThatIsNotBusy(t *testing.T) {
-	r := newRig(t)
-	r.assigned(1)
-	r.listening("vm-1")
-	r.api.SetRemoveErr(errors.New("502"))
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(1)
+		r.listening("vm-1")
+		r.api.SetRemoveErr(errors.New("502"))
 
-	handoff := make(chan error, 1)
-	go func() { handoff <- r.s.Handoff(context.Background()) }()
-	r.wantState("vm-1", Reaping)
-	select {
-	case err := <-handoff:
-		t.Fatalf("Handoff returned with a REAPING slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.api.SetRemoveErr(scaleset.JobStillRunningError)
-	r.scale(nil)
-	waitHandoff(t, handoff, "Handoff did not wait for the REAPING slot to turn BUSY")
-	if got := r.stateOfRunner("vm-1"); got != Busy {
-		t.Errorf("slot is %s, want BUSY", got)
-	}
-	r.wantReleased(0)
+		handoff := make(chan error, 1)
+		go func() { handoff <- r.s.Handoff(context.Background()) }()
+		r.wantState("vm-1", Reaping)
+		select {
+		case err := <-handoff:
+			t.Fatalf("Handoff returned with a REAPING slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		r.api.SetRemoveErr(scaleset.JobStillRunningError)
+		r.scale(nil)
+		waitHandoff(t, handoff, "Handoff did not wait for the REAPING slot to turn BUSY")
+		if got := r.stateOfRunner("vm-1"); got != Busy {
+			t.Errorf("slot is %s, want BUSY", got)
+		}
+		r.wantReleased(0)
+	})
 }
 
 func TestHandoffWaitsForAdoptingSlotsToClassify(t *testing.T) {
-	r := newRig(t)
-	r.api.SetRemoveErr(errors.New("502"))
-	r.restore("old-1", "vm-1")
-	r.wantState("vm-1", Adopting)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.api.SetRemoveErr(errors.New("502"))
+		r.restore("old-1", "vm-1")
+		r.wantState("vm-1", Adopting)
 
-	handoff := make(chan error, 1)
-	go func() { handoff <- r.s.Handoff(context.Background()) }()
-	select {
-	case err := <-handoff:
-		t.Fatalf("Handoff returned with an ADOPTING slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.api.SetRemoveErr(scaleset.JobStillRunningError)
-	r.scale(nil)
-	waitHandoff(t, handoff, "Handoff did not return once the slot classified as BUSY")
-	r.wantReleased(0)
+		handoff := make(chan error, 1)
+		go func() { handoff <- r.s.Handoff(context.Background()) }()
+		select {
+		case err := <-handoff:
+			t.Fatalf("Handoff returned with an ADOPTING slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		r.api.SetRemoveErr(scaleset.JobStillRunningError)
+		r.scale(nil)
+		waitHandoff(t, handoff, "Handoff did not return once the slot classified as BUSY")
+		r.wantReleased(0)
+	})
 }
 
 func TestHandoffWaitsForStartingSlots(t *testing.T) {
-	r := newRig(t)
-	r.assigned(1)
-	r.boot("vm-1")
-	if got := r.stateOfRunner("vm-1"); got != Starting {
-		t.Fatalf("slot is %s, want STARTING", got)
-	}
-
-	handoff := make(chan error, 1)
-	go func() { handoff <- r.s.Handoff(context.Background()) }()
-	select {
-	case err := <-handoff:
-		t.Fatalf("Handoff returned with a STARTING slot: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	r.exit("vm-1", 0)
-	waitHandoff(t, handoff, "Handoff did not return once the STARTING slot ended")
-	r.wantReleased(1)
-}
-
-func TestStartingSlotReachingListeningDuringDrainOrHandoffIsReapedAtOnce(t *testing.T) {
-	for _, handoff := range []bool{false, true} {
+	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.assigned(1)
 		r.boot("vm-1")
+		if got := r.stateOfRunner("vm-1"); got != Starting {
+			t.Fatalf("slot is %s, want STARTING", got)
+		}
 
-		done := make(chan error, 1)
-		go func() {
-			if handoff {
-				done <- r.s.Handoff(context.Background())
-			} else {
-				done <- r.s.Drain(context.Background())
-			}
-		}()
-		r.waitFor("the drain to begin", r.s.isDraining)
-		r.rn.get("vm-1").hooks.Listening()
-
-		r.wantState("vm-1", Done)
+		handoff := make(chan error, 1)
+		go func() { handoff <- r.s.Handoff(context.Background()) }()
+		select {
+		case err := <-handoff:
+			t.Fatalf("Handoff returned with a STARTING slot: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		r.exit("vm-1", 0)
+		waitHandoff(t, handoff, "Handoff did not return once the STARTING slot ended")
 		r.wantReleased(1)
-		waitHandoff(t, done, "the drain did not return once the slot was reaped")
-	}
+	})
+}
+
+func TestStartingSlotReachingListeningDuringDrainOrHandoffIsReapedAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, handoff := range []bool{false, true} {
+			r := newRig(t)
+			r.assigned(1)
+			r.boot("vm-1")
+
+			done := make(chan error, 1)
+			go func() {
+				if handoff {
+					done <- r.s.Handoff(context.Background())
+				} else {
+					done <- r.s.Drain(context.Background())
+				}
+			}()
+			r.waitFor("the drain to begin", r.s.isDraining)
+			r.rn.get("vm-1").hooks.Listening()
+
+			r.wantState("vm-1", Done)
+			r.wantReleased(1)
+			waitHandoff(t, done, "the drain did not return once the slot was reaped")
+		}
+	})
 }
 
 type failingFleet struct {
@@ -1890,37 +1921,39 @@ func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
 		{"success after other cause", []error{other, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t)
-			tripped, _ := r.run()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				tripped, _ := r.run()
 
-			r.assigned(1)
-			for i, cause := range tc.steps {
-				name := fmt.Sprintf("vm-%d", i+1)
-				if cause == nil {
-					r.busy(name)
-					r.scale(completed(name))
-					r.exit(name, 0)
-					r.wantState(name, Done)
-					r.assigned(1)
-					continue
-				} else {
-					r.boot(name)
-					r.rn.get(name).exit <- result{err: cause}
-					r.wantState(name, Failed)
+				r.assigned(1)
+				for i, cause := range tc.steps {
+					name := fmt.Sprintf("vm-%d", i+1)
+					if cause == nil {
+						r.busy(name)
+						r.scale(completed(name))
+						r.exit(name, 0)
+						r.wantState(name, Done)
+						r.assigned(1)
+						continue
+					} else {
+						r.boot(name)
+						r.rn.get(name).exit <- result{err: cause}
+						r.wantState(name, Failed)
+					}
+					r.advance(15 * time.Minute)
 				}
-				r.advance(15 * time.Minute)
-			}
-			select {
-			case err := <-tripped:
-				if !strings.Contains(err.Error(), "5 consecutive slots failed") {
-					t.Fatalf("tripped with %v", err)
+				select {
+				case err := <-tripped:
+					if !strings.Contains(err.Error(), "5 consecutive slots failed") {
+						t.Fatalf("tripped with %v", err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("the breaker did not trip")
 				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("the breaker did not trip")
-			}
-			if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
-				t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
-			}
+				if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
+					t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
+				}
+			})
 		})
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -123,6 +124,11 @@ func newRunner(api *github.Fake) *Runner {
 	r.lostWindow = 200 * time.Millisecond
 	r.pollInterval = time.Millisecond
 	return r
+}
+
+// defaultRunner keeps the real windows, for a test in a synctest bubble.
+func defaultRunner() *Runner {
+	return New(config.Runner{Dir: "/opt/actions-runner"}, false, github.NewFake(), 7, nil)
 }
 
 func run(t *testing.T, r *Runner, hl *hookLog) (int, error) {
@@ -271,23 +277,29 @@ func TestSessionDropBeforeStartIsNotARunner(t *testing.T) {
 }
 
 func TestUnreachableGuestIsLost(t *testing.T) {
-	first := true
-	var mu sync.Mutex
-	old := connector.Dial
-	t.Cleanup(func() { connector.Dial = old })
-	connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !first {
-			return nil, errors.New("no route to host")
+	synctest.Test(t, func(t *testing.T) {
+		first := true
+		var mu sync.Mutex
+		old := connector.Dial
+		t.Cleanup(func() { connector.Dial = old })
+		connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !first {
+				return nil, errors.New("no route to host")
+			}
+			first = false
+			return &fakeClient{run: func(context.Context, connector.RunOptions) error { return io.ErrUnexpectedEOF }}, nil
 		}
-		first = false
-		return &fakeClient{run: func(context.Context, connector.RunOptions) error { return io.ErrUnexpectedEOF }}, nil
-	}
-	_, err := run(t, newRunner(github.NewFake()), &hookLog{})
-	if !errors.Is(err, scaler.ErrLost) {
-		t.Errorf("err = %v, want ErrLost", err)
-	}
+		began := time.Now()
+		_, err := defaultRunner().Run(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		if !errors.Is(err, scaler.ErrLost) {
+			t.Errorf("err = %v, want ErrLost", err)
+		}
+		if took := time.Since(began); took != lostWindow {
+			t.Errorf("gave the runner up after %s, want %s", took, lostWindow)
+		}
+	})
 }
 
 func TestFirstDialFailureFailsTheStart(t *testing.T) {
@@ -315,16 +327,18 @@ func TestJitErrorDialsNothing(t *testing.T) {
 }
 
 func TestCancelledContextEndsRun(t *testing.T) {
-	useTarget(t, func(_ int, ctx context.Context, _ connector.RunOptions) error {
-		<-ctx.Done()
-		return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		useTarget(t, func(_ int, ctx context.Context, _ connector.RunOptions) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(20*time.Millisecond, cancel)
+		_, err := newRunner(github.NewFake()).Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v", err)
+		}
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	_, err := newRunner(github.NewFake()).Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v", err)
-	}
 }
 
 func TestDiag(t *testing.T) {
@@ -421,15 +435,21 @@ func TestAttachToARunnerThatNeverStartedIsAnError(t *testing.T) {
 }
 
 func TestAttachToAnUnreachableGuestIsLost(t *testing.T) {
-	old := connector.Dial
-	t.Cleanup(func() { connector.Dial = old })
-	connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
-		return nil, errors.New("no route to host")
-	}
-	_, err := attach(t, newRunner(github.NewFake()), &hookLog{})
-	if !errors.Is(err, scaler.ErrLost) {
-		t.Errorf("err = %v, want ErrLost", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		old := connector.Dial
+		t.Cleanup(func() { connector.Dial = old })
+		connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
+			return nil, errors.New("no route to host")
+		}
+		began := time.Now()
+		_, err := defaultRunner().Attach(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		if !errors.Is(err, scaler.ErrLost) {
+			t.Errorf("err = %v, want ErrLost", err)
+		}
+		if took := time.Since(began); took != lostWindow {
+			t.Errorf("gave the runner up after %s, want %s", took, lostWindow)
+		}
+	})
 }
 
 func TestAttachRedialsWhenTheSessionDrops(t *testing.T) {
