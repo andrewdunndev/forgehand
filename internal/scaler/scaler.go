@@ -26,7 +26,6 @@ const (
 	occupiedBackoff = 30 * time.Second
 	probeInterval   = 30 * time.Second
 	breakerLimit    = 5
-	noAddressCause  = "no address"
 	reapTimeout     = 30 * time.Second
 	diagTimeout     = 10 * time.Second
 	diagTailLines   = 3
@@ -107,7 +106,6 @@ type Scaler struct {
 	seq       int
 	overSince time.Time
 	failures  int
-	noAddress int
 	nextSpawn time.Time
 	fatal     error
 	restoring bool
@@ -691,7 +689,6 @@ func (s *Scaler) settle(sl *slot, now time.Time) {
 	}
 	if over && s.terminate(sl, Done) {
 		s.failures = 0
-		s.noAddress = 0
 		s.nextSpawn = time.Time{}
 	}
 }
@@ -834,19 +831,11 @@ func (s *Scaler) fail(sl *slot, reason, cause string) {
 		return
 	}
 	s.failures++
-	// Matches the libvirt plugin's "no address" wording. The match only feeds a
-	// diagnostic Warn, so a substring is enough.
-	if strings.Contains(strings.ToLower(cause), noAddressCause) {
-		s.noAddress++
-	}
 	s.nextSpawn = s.now().Add(backoffBase << (s.failures - 1))
 	s.report(sl, reason, cause)
 	s.removeRegistration(sl)
 	if s.failures >= breakerLimit && s.fatal == nil {
 		s.fatal = fmt.Errorf("%d consecutive slots failed, last: %s", s.failures, cause)
-		if s.noAddress == s.failures {
-			s.log.Warn("guests are getting no network address: check the network (DHCP or lease) and the guest image (qemu-guest-agent)", "failures", s.failures)
-		}
 	}
 }
 

@@ -187,14 +187,16 @@ are acquired, idle runners are removed, running jobs finish, and the daemon exit
 drain does not cut it short. In the example unit `TimeoutStopSec` bounds the
 drain. To end it early, send SIGTERM
 (`systemctl --user kill --kill-whom=main -s SIGTERM forgehand`); that stops
-running jobs. When every one of the failed slots reported no network address,
-forgehand also logs a warning to check the network (DHCP or lease) and the guest
-image (`qemu-guest-agent`).
+running jobs.
 
 A slot that gets no VM within `instance_acquire_timeout` is logged and counted in
 the metrics, but not toward the breaker: a full host is waited out. So a provider
 that never produces a VM does not trip it, and the unit stays active. The alert
 in [Metrics](#metrics) catches it.
+
+A guest that gets no network address is never handed to a slot, so it does not
+count toward the breaker either. `forgehand_prepare_failures_total{stage="connect_info"}`
+counts it, and the log line `connection preparation failed` has the plugin's error.
 
 ## Restart
 
