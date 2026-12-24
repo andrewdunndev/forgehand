@@ -471,3 +471,22 @@ func TestBadPolicyFailsStartAndLeavesRestoredInstancesAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestUnreadableStateFailsStartAndLeavesInstancesAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		id := group.AddInstance(provider.StateRunning)
+		saveInstance(t, dir, id, "old-1", false)
+		if err := os.WriteFile(filepath.Join(dir, "instances", instanceFiles(t, dir)[0]), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := New(group, testConfig(), Options{StateDir: dir})
+		if err == nil || !strings.Contains(err.Error(), "reading the state directory") {
+			t.Fatalf("err = %v, want one naming the state directory", err)
+		}
+		if n := group.CallCount("Init"); n != 0 {
+			t.Error("the plugin was started on instances whose state is unknown")
+		}
+	})
+}

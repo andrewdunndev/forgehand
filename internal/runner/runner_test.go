@@ -434,6 +434,41 @@ func TestAttachToARunnerThatNeverStartedIsAnError(t *testing.T) {
 	}
 }
 
+// A guest that answers again inside the window still runs its job.
+func TestGuestBackInsideTheLostWindowKeepsItsRunner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		useTarget(t, func(n int, _ context.Context, o connector.RunOptions) error {
+			switch {
+			case n == 1:
+				return io.ErrUnexpectedEOF
+			case time.Since(began) < lostWindow-pollInterval:
+				return errors.New("no route to host")
+			case isProbe(o):
+				_, _ = o.Stdout.Write([]byte("alive\n"))
+				return nil
+			}
+			return &exitErr{code: 3}
+		})
+		code, err := defaultRunner().Run(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		if code != 3 || err != nil {
+			t.Errorf("= %d, %v; want the runner's own 3, nil", code, err)
+		}
+	})
+}
+
+func TestUnexpectedProbeAnswerIsNotAnExit(t *testing.T) {
+	for _, answer := range []string{"", "exited", "exited x", "alive 1", "motd\nalive"} {
+		useTarget(t, func(_ int, _ context.Context, o connector.RunOptions) error {
+			_, _ = o.Stdout.Write([]byte(answer + "\n"))
+			return nil
+		})
+		if code, err := attach(t, newRunner(github.NewFake()), &hookLog{}); !errors.Is(err, scaler.ErrLost) {
+			t.Errorf("answer %q = %d, %v; want ErrLost, which leaves the job's fate to GitHub", answer, code, err)
+		}
+	}
+}
+
 func TestAttachToAnUnreachableGuestIsLost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := connector.Dial

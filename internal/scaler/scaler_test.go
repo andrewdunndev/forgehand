@@ -2018,3 +2018,117 @@ func TestReapingAndAdoptedJobsAreNotWaiting(t *testing.T) {
 	r.wantState("vm-1", Busy)
 	r.wantJobs(0, 1)
 }
+
+// lateFleet grants every Acquire only once the gate opens, even one whose
+// context has ended, as a VM can come up at the moment its slot is cancelled.
+type lateFleet struct {
+	*fleet.Fake
+	gate chan struct{}
+}
+
+func (f lateFleet) Acquire(context.Context, string) (fleet.Instance, error) {
+	<-f.gate
+	return &fleet.FakeInstance{ID: "late"}, nil
+}
+
+func TestVMGrantedToACancelledSlotIsReleased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		gate := make(chan struct{})
+		r.s.fleet = lateFleet{r.fl, gate}
+		r.assigned(1)
+		r.assigned(0)
+		r.advance(dropDebounce)
+		if got := r.stateOf("slot-1"); got != Cancelled {
+			t.Fatalf("slot is %s, want CANCELLED", got)
+		}
+		close(gate)
+		synctest.Wait()
+		if got := r.fl.Released(); !slices.Equal(got, []string{"slot-1"}) {
+			t.Errorf("released %v, want the VM that came too late", got)
+		}
+		if r.rn.get("late") != nil {
+			t.Error("a runner was started for a cancelled slot")
+		}
+	})
+}
+
+// unsureRegistry cannot say whether a runner exists.
+type unsureRegistry struct{ Registry }
+
+func (unsureRegistry) GetRunnerByName(context.Context, string) (*scaleset.RunnerReference, error) {
+	return nil, errors.New("502")
+}
+
+func TestFailedRunnerLookupKeepsTheVM(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		registry := r.s.registry
+		r.s.registry = unsureRegistry{registry}
+		r.assigned(1)
+		r.listening("vm-1")
+		r.advance(5 * time.Minute)
+		synctest.Wait()
+		if got := r.stateOfRunner("vm-1"); got != Reaping {
+			t.Fatalf("slot is %s, want REAPING until GitHub answers", got)
+		}
+		if got := r.fl.Released(); len(got) != 0 {
+			t.Fatalf("released %v without knowing whether the runner has a job", got)
+		}
+		r.s.mu.Lock()
+		r.s.registry = registry
+		r.s.mu.Unlock()
+		r.assigned(1)
+		r.wantState("vm-1", Done)
+		r.wantReleased(1)
+	})
+}
+
+// JobCompleted can be the first word of a job: the poll may lack its
+// JobStarted and the log follower may be behind.
+func TestJobCompletedOnAListeningSlotIsAJobNotAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(1)
+		r.listening("vm-1")
+		r.scale(completed("vm-1"))
+		if got := r.stateOfRunner("vm-1"); got != Busy {
+			t.Fatalf("slot is %s, want BUSY until the runner exits", got)
+		}
+		r.wantReleased(0)
+		r.exit("vm-1", 0)
+		r.wantState("vm-1", Done)
+		r.wantReleased(1)
+		wantReasons(t, r)
+	})
+}
+
+func TestForgettingOldSlotsKeepsTheLiveOnes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.assigned(2)
+		r.busy("long-job")
+		for i := range slotHistory + 10 {
+			name := fmt.Sprintf("vm-%d", i)
+			r.busy(name)
+			r.scale(completed(name))
+			r.exit(name, 0)
+			r.wantState(name, Done)
+			r.assigned(2)
+		}
+		r.s.mu.Lock()
+		n := len(r.s.slots)
+		r.s.mu.Unlock()
+		if n > slotHistory+1 {
+			t.Errorf("%d slots remembered, want at most %d", n, slotHistory+1)
+		}
+		if got := r.stateOfRunner("long-job"); got != Busy {
+			t.Fatalf("the long job's slot is %s, want it still followed as BUSY", got)
+		}
+		released := len(r.fl.Released())
+		r.scale(completed("long-job"))
+		r.exit("long-job", 0)
+		r.wantState("long-job", Done)
+		r.wantReleased(released + 1)
+	})
+}

@@ -1414,6 +1414,37 @@ func TestHandoffGivesUpOnSlowDeletionsAtShutdownTimeout(t *testing.T) {
 	})
 }
 
+func TestHandoffGivesUpOnAStuckListenerWithoutDeletingVMs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv("STATE_DIRECTORY", t.TempDir())
+		cfg := testConfig(1)
+		cfg.ScaleSets[0].Autoscaler.ConnectorConfig.UseStaticCredentials = true
+		r := newRig(t, cfg)
+		r.api.Session.Info.Statistics = assigned(1)
+		r.api.Session.CloseDelay = time.Minute
+		t.Cleanup(func() { time.Sleep(r.api.Session.CloseDelay) })
+		r.start()
+		_, a := r.boot("vm-a")
+		a.hooks.Listening()
+		a.hooks.RunningJob()
+
+		began := time.Now()
+		r.sigs <- syscall.SIGUSR1
+		if err, ok := r.result(5 * time.Second); !ok || err != nil {
+			t.Fatalf("run = %v (returned %v), want a clean exit at shutdown_timeout", err, ok)
+		}
+		if took := time.Since(began); took != time.Second {
+			t.Errorf("handoff took %s, want the shutdown_timeout of 1s", took)
+		}
+		if released := r.fl.Released(); len(released) != 0 || r.fl.IsShutdown() {
+			t.Errorf("released %v, fleet shut down = %v: the job's VM must stay", released, r.fl.IsShutdown())
+		}
+		if !strings.Contains(r.out.String(), "listeners still running") {
+			t.Errorf("log does not say a listener was left:\n%s", r.out.String())
+		}
+	})
+}
+
 func TestMetricsServerBoundsHeaderReads(t *testing.T) {
 	cfg := testConfig(5)
 	cfg.ListenAddress = "127.0.0.1:0"

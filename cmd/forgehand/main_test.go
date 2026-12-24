@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -24,10 +25,6 @@ func TestExecuteUsage(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("log_level = \"info\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bad := filepath.Join(t.TempDir(), "level.toml")
-	if err := os.WriteFile(bad, []byte("log_level = \"loud\"\nshutdown_timeout = 30\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, tc := range []struct {
 		name string
@@ -45,6 +42,52 @@ func TestExecuteUsage(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := execute(tc.args, &stdout, &stderr); code != tc.code || !strings.Contains(stderr.String(), tc.want) {
 				t.Errorf("code = %d, stderr = %q; want %d containing %q", code, stderr.String(), tc.code, tc.want)
+			}
+		})
+	}
+}
+
+// A service manager and a deploy script see only the exit code.
+func TestExecuteExitsNonZeroWhenRunOrCheckFails(t *testing.T) {
+	t.Setenv("STATE_DIRECTORY", "")
+	write := func(level string) string {
+		path := filepath.Join(t.TempDir(), "forgehand.toml")
+		if err := os.WriteFile(path, fmt.Appendf(nil, `
+log_level = %q
+[[scalesets]]
+name = "example"
+url = "https://github.com/owner/repo"
+labels = ["self-hosted"]
+[scalesets.github_app]
+client_id = "Iv1.example"
+installation_id = 1
+private_key_path = "/nonexistent/app.pem"
+[scalesets.runner]
+dir = "/opt/actions-runner"
+[scalesets.autoscaler]
+plugin = "/nonexistent/fleeting-plugin-example"
+max_instances = 1
+[scalesets.autoscaler.connector_config]
+username = "runner"
+key_path = "/nonexistent/id"
+use_static_credentials = true
+`, level), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name, command, level, want string
+	}{
+		{"run", "run", "info", "STATE_DIRECTORY is not set"},
+		{"check", "check", "info", "private_key_path"},
+		{"log level", "check", "loud", `log_level "loud"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := execute([]string{tc.command, "-c", write(tc.level)}, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("code = %d, stderr = %q; want 1 and %q", code, stderr.String(), tc.want)
 			}
 		})
 	}
