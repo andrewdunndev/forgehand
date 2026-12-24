@@ -25,7 +25,11 @@ import (
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 )
 
-const initTimeout = time.Minute
+const (
+	initTimeout = time.Minute
+	// creationLimit bounds how long Shutdown waits for creations in flight.
+	creationLimit = 10 * time.Second
+)
 
 // Instance is one VM held for one job. Releasing its acquisition key deletes it.
 type Instance interface {
@@ -72,6 +76,8 @@ type fleetImpl struct {
 	kill    func()
 	restore *restore
 	gone    *deletions
+	coming  *creations
+	log     hclog.Logger
 }
 
 // LookPath resolves a plugin path, name or OCI reference to its binary.
@@ -124,6 +130,8 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 	if err != nil {
 		return nil, err
 	}
+	coming := newCreations()
+	group = creationTracker{InstanceGroup: group, c: coming}
 
 	log := opts.Logger
 	if log == nil {
@@ -173,7 +181,7 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		cancel()
 		return nil, fmt.Errorf("configuring taskscaler schedules: %w", err)
 	}
-	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone}, nil
+	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone, coming: coming, log: log}, nil
 }
 
 // wrapGroup layers the daemon's behaviour over the plugin's group.
@@ -216,12 +224,24 @@ func (f *fleetImpl) Restored() ([]Adopted, bool) {
 // Shutdown stops the autoscaler, which deletes the instances, then kills the
 // plugin process. Restored acquisitions nothing adopted are released first, as
 // the autoscaler waits for every acquisition to be released.
+//
+// Creations in flight come first, for up to creationLimit or half of the time
+// ctx leaves: https://gitlab.com/dunn.dev/forgehand/-/work_items/2
 func (f *fleetImpl) Shutdown(ctx context.Context) {
 	f.cancel()
 	if f.restore != nil {
 		for _, key := range f.restore.keys {
 			f.Release(key)
 		}
+	}
+	limit := creationLimit
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)/2)
+	}
+	settleCtx, stop := context.WithTimeout(ctx, limit)
+	defer stop()
+	if err := f.coming.settle(settleCtx); err != nil {
+		f.log.Warn("shutting down with a creation in flight, which can leave its instance behind", "error", err)
 	}
 	f.ts.Shutdown(ctx)
 	f.kill()
