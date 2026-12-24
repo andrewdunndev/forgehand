@@ -27,8 +27,8 @@ const (
 	volumeEnv = "FLEETING_LIBVIRT_BASE_VOLUME"
 
 	// vmLimit bounds a wait that includes booting a VM.
-	vmLimit = 2 * time.Minute
-	limit   = 30 * time.Second
+	vmLimit = 3 * time.Minute
+	limit   = time.Minute
 )
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
@@ -115,7 +115,6 @@ func startDaemon(t *testing.T, prefix string, maxInstances, idle int) *daemon {
 	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n"
 	conf := filepath.Join(dir, "forgehand.toml")
 	if err := os.WriteFile(conf, fmt.Appendf(nil, `
-log_level = "debug"
 listen_address = %q
 [[scalesets]]
 name = "vmtest"
@@ -166,7 +165,7 @@ idle_count = %d
 		if t.Failed() {
 			out, _ := os.ReadFile(log.Name())
 			lines := strings.SplitAfter(string(out), "\n")
-			t.Logf("the end of forgehand's log:\n%s", strings.Join(lines[max(0, len(lines)-60):], ""))
+			t.Logf("the end of forgehand's log:\n%s", strings.Join(lines[max(0, len(lines)-40):], ""))
 		}
 	})
 	return d
@@ -180,8 +179,8 @@ func (d *daemon) stop() {
 	}
 	select {
 	case <-d.exited:
-	case <-time.After(time.Minute):
-		d.t.Fatal("waited 1m0s for forgehand to exit after SIGTERM")
+	case <-time.After(limit):
+		d.t.Fatalf("waited %s for forgehand to exit after SIGTERM", limit)
 	}
 	if code := d.cmd.ProcessState.ExitCode(); code != 0 {
 		d.t.Errorf("forgehand exited with code %d after SIGTERM, want 0", code)

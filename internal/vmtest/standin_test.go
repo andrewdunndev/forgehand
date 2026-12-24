@@ -47,12 +47,13 @@ type standIn struct {
 	// guestPort serves the runners in the guests.
 	guestPort int
 
-	mu        sync.Mutex
-	set       *scaleset.RunnerScaleSet
-	runners   []string
-	jobs      []*job
-	messages  []message
-	messageID int
+	mu       sync.Mutex
+	set      *scaleset.RunnerScaleSet
+	runners  []scaleset.RunnerReference
+	jobs     []*job
+	messages []message
+	// lastID numbers the runners and the messages.
+	lastID int
 }
 
 type message struct {
@@ -137,8 +138,14 @@ func about(kind scaleset.MessageType, j *job) scaleset.JobMessageBase {
 
 // send queues a message for the daemon. The caller holds mu.
 func (g *standIn) send(body any) {
-	g.messageID++
-	g.messages = append(g.messages, message{id: g.messageID, body: body})
+	g.lastID++
+	g.messages = append(g.messages, message{id: g.lastID, body: body})
+}
+
+// registered is the index of a runner that has a JIT config, or -1. The caller
+// holds mu.
+func (g *standIn) registered(name string) int {
+	return slices.IndexFunc(g.runners, func(ref scaleset.RunnerReference) bool { return ref.Name == name })
 }
 
 // statistics counts the jobs the scale set holds. The caller holds mu.
@@ -176,9 +183,10 @@ func (g *standIn) hold(r *http.Request, limit time.Duration, ready func() bool) 
 // service answers the daemon.
 func (g *standIn) service() http.Handler {
 	const (
-		tenant = "/tenant"
-		sets   = tenant + "/_apis/runtime/runnerscalesets"
-		queue  = "/queue"
+		tenant  = "/tenant"
+		sets    = tenant + "/_apis/runtime/runnerscalesets"
+		runners = tenant + "/_apis/distributedtask/pools/0/agents"
+		queue   = "/queue"
 	)
 	mux := http.NewServeMux()
 	// locked serves pattern with mu held.
@@ -240,11 +248,24 @@ func (g *standIn) service() http.Handler {
 		if !decode(w, r, &want) {
 			return
 		}
-		g.runners = append(g.runners, want.Name)
+		g.lastID++
+		minted := scaleset.RunnerReference{ID: g.lastID, Name: want.Name, RunnerScaleSetID: 1}
+		g.runners = append(g.runners, minted)
 		reply(w, http.StatusOK, scaleset.RunnerScaleSetJitRunnerConfig{
-			Runner:           &scaleset.RunnerReference{ID: len(g.runners), Name: want.Name, RunnerScaleSetID: 1},
-			EncodedJITConfig: fmt.Sprintf("%d/%s", g.guestPort, want.Name),
+			Runner: &minted, EncodedJITConfig: fmt.Sprintf("%d/%s", g.guestPort, want.Name),
 		})
+	})
+	locked("GET "+runners, func(w http.ResponseWriter, r *http.Request) {
+		found := []scaleset.RunnerReference{}
+		if i := g.registered(r.URL.Query().Get("agentName")); i >= 0 {
+			found = append(found, g.runners[i])
+		}
+		reply(w, http.StatusOK, scaleset.RunnerReferenceList{Count: len(found), RunnerReferences: found})
+	})
+	// GitHub refuses to remove a runner that has a job. This does not.
+	locked("DELETE "+runners+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.runners = slices.DeleteFunc(g.runners, func(ref scaleset.RunnerReference) bool { return strconv.Itoa(ref.ID) == r.PathValue("id") })
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET "+queue, func(w http.ResponseWriter, r *http.Request) {
 		var next map[string]any
@@ -280,7 +301,7 @@ func (g *standIn) guests() http.Handler {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			name := r.PathValue("runner")
 			if !g.hold(r, time.Hour, func() bool {
-				return slices.Contains(g.runners, name) &&
+				return g.registered(name) >= 0 &&
 					slices.ContainsFunc(g.jobs, func(j *job) bool { return ready(j, name) })
 			}) {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -402,6 +423,18 @@ func reply(w http.ResponseWriter, status int, body any) {
 // TestStandIn takes one job through the stand-in with the daemon's own GitHub
 // client, and with runnerScript run on this machine.
 func TestStandIn(t *testing.T) {
+	// Go reads the proxy and the certificates once in a process, so with -count
+	// each run needs a process of its own.
+	const child = "FORGEHAND_STANDIN_CHILD"
+	if os.Getenv(child) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestStandIn$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+
 	g := newStandIn(t)
 	t.Setenv("HTTPS_PROXY", g.proxy)
 	t.Setenv("SSL_CERT_FILE", g.ca)
@@ -481,6 +514,16 @@ func TestStandIn(t *testing.T) {
 	}
 	if m := next(0); len(m.JobCompletedMessages) != 1 || m.JobCompletedMessages[0].RunnerName != "vm-1" || !g.done(j) {
 		t.Fatalf("the job did not complete: %+v", m)
+	}
+	ref, err := api.GetRunnerByName(ctx, "vm-1")
+	if err != nil || ref == nil || ref.Name != "vm-1" {
+		t.Fatalf("looking up the runner gave %+v, %v", ref, err)
+	}
+	if err := api.RemoveRunner(ctx, int64(ref.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := api.GetRunnerByName(ctx, "vm-1"); err != nil || ref != nil {
+		t.Errorf("the removed runner is still there: %+v, %v", ref, err)
 	}
 	if err := session.Close(ctx); err != nil {
 		t.Error(err)
