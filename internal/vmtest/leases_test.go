@@ -227,7 +227,7 @@ func TestIdleGuard(t *testing.T) {
 		guard = 2*wait + 5*time.Minute
 	)
 	key := newGuestKey(t)
-	d := startDaemon(t, "idle-", 1, 0, extra{
+	d := startDaemon(t, "guard-", 1, 0, extra{
 		runner: fmt.Sprintf("listen_timeout = %q\nidle_timeout = %q", wait, wait),
 		ready:  key.install,
 		// GitHub has no job for this one.
@@ -347,13 +347,6 @@ func (d *daemon) plugins() []int {
 
 func (d *daemon) waiting(jobs string) bool {
 	return strings.Contains(d.metrics(), `forgehand_waiting_jobs{scaleset="vmtest"} `+jobs+"\n")
-}
-
-func (d *daemon) empty() {
-	d.t.Helper()
-	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
-		d.t.Errorf("the VMs %v and the volumes %v are left behind", doms, vols)
-	}
 }
 
 // lease is what the plugin wrote into a VM's metadata.
@@ -643,12 +636,10 @@ type guest struct {
 // try runs a command in the guest and returns its trimmed output.
 func (g *guest) try(command string) (string, error) {
 	g.t.Helper()
-	fields := strings.Fields(virsh(g.t, "domifaddr", g.vm))
-	i := slices.Index(fields, "ipv4")
-	if i < 0 || i+1 == len(fields) {
+	address := addressOf(g.t, g.vm)
+	if address == "" {
 		return "", errors.New("it has no address yet")
 	}
-	address, _, _ := strings.Cut(fields[i+1], "/")
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
 	var out, stderr bytes.Buffer

@@ -34,7 +34,7 @@ func TestStopDuringCreation(t *testing.T) {
 	if err := d.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	d.stopped()
+	d.ends("SIGTERM", 0)
 	if !discovered() {
 		t.Error("the daemon's log never names the discovery of the VM, so this test cannot tell when it happens")
 	}

@@ -52,6 +52,8 @@ type standIn struct {
 	runners  []scaleset.RunnerReference
 	jobs     []*job
 	messages []message
+	// broken runners exit with code 3 before they listen.
+	broken bool
 	// lastID numbers the runners and the messages.
 	lastID int
 }
@@ -119,11 +121,40 @@ func (g *standIn) finish(j *job) {
 	j.mayEnd = true
 }
 
+func (g *standIn) breakRunners() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.broken = true
+}
+
+// declined reports whether the daemon has read the offer of j and left j.
+func (g *standIn) declined(j *job) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !j.acquired && !slices.ContainsFunc(g.messages, func(m message) bool {
+		offer, ok := m.body.(scaleset.JobAvailable)
+		return ok && offer.RunnerRequestID == j.id
+	})
+}
+
 // runner is the name of the runner that took j, or empty.
 func (g *standIn) runner(j *job) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return j.runner
+}
+
+// started counts the jobs that a runner took.
+func (g *standIn) started() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, j := range g.jobs {
+		if j.runner != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func (g *standIn) done(j *job) bool {
@@ -251,9 +282,11 @@ func (g *standIn) service() http.Handler {
 		g.lastID++
 		minted := scaleset.RunnerReference{ID: g.lastID, Name: want.Name, RunnerScaleSetID: 1}
 		g.runners = append(g.runners, minted)
-		reply(w, http.StatusOK, scaleset.RunnerScaleSetJitRunnerConfig{
-			Runner: &minted, EncodedJITConfig: fmt.Sprintf("%d/%s", g.guestPort, want.Name),
-		})
+		jit := fmt.Sprintf("%d/%s", g.guestPort, want.Name)
+		if g.broken {
+			jit = "broken"
+		}
+		reply(w, http.StatusOK, scaleset.RunnerScaleSetJitRunnerConfig{Runner: &minted, EncodedJITConfig: jit})
 	})
 	locked("GET "+runners, func(w http.ResponseWriter, r *http.Request) {
 		found := []scaleset.RunnerReference{}
@@ -336,6 +369,7 @@ func (g *standIn) unknown(w http.ResponseWriter, r *http.Request) {
 // runnerScript replaces the actions runner's listener in a guest and runs one
 // job. The SSH session and the JIT config lead it to the stand-in.
 const runnerScript = `#!/bin/sh
+[ "$ACTIONS_RUNNER_INPUT_JITCONFIG" != broken ] || exit 3
 url=http://${SSH_CONNECTION%% *}:$ACTIONS_RUNNER_INPUT_JITCONFIG
 echo "` + runner.MarkerListening + `"
 curl -fsS "$url/job" || exit 1

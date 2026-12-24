@@ -99,7 +99,9 @@ vm-suite:
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
   timeout: 30m
   variables:
-    PLUGIN_REF: test/vm-rows-leases
+    PLUGIN_REF: main
+    # Up to 11 VMs at once in a merge request, and 15 with the slow rows.
+    VM_SIZE: medium
   retry:
     max: 1
     when: runner_system_failure

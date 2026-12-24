@@ -33,6 +33,8 @@ const (
 	// callLimit bounds one question to libvirt or the daemon, so that a wait
 	// on one that hangs still ends and says what it waited for.
 	callLimit = 20 * time.Second
+
+	memoryMiB = 768
 )
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
@@ -110,6 +112,7 @@ type daemon struct {
 	github  *standIn
 	prefix  string
 	address string
+	log     string
 	cmd     *exec.Cmd
 	exited  chan struct{}
 }
@@ -170,13 +173,13 @@ base_volume_name = %q
 name_prefix = %q
 firmware = "bios"
 vcpu_count = 1
-memory_mib = 768
+memory_mib = %d
 %s
 [scalesets.autoscaler.connector_config]
 username = "root"
 [[scalesets.autoscaler.policy]]
 idle_count = %d
-`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, more.plugin, idle), 0o600); err != nil {
+`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, memoryMiB, more.plugin, idle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -189,7 +192,8 @@ idle_count = %d
 // start runs cmd as the daemon, in a process group that its plugin shares.
 func (d *daemon) start(cmd *exec.Cmd) {
 	d.t.Helper()
-	log, err := os.Create(filepath.Join(d.t.TempDir(), "log"))
+	d.log = filepath.Join(d.t.TempDir(), "log")
+	log, err := os.Create(d.log)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -207,8 +211,7 @@ func (d *daemon) start(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-d.exited
 		if d.t.Failed() {
-			out, _ := os.ReadFile(log.Name())
-			lines := strings.SplitAfter(string(out), "\n")
+			lines := strings.SplitAfter(d.logged(), "\n")
 			d.t.Logf("the end of the log of %s:\n%s", filepath.Base(cmd.Path), strings.Join(lines[max(0, len(lines)-40):], ""))
 		}
 	})
@@ -218,7 +221,7 @@ func (d *daemon) start(cmd *exec.Cmd) {
 func (d *daemon) stop() {
 	d.t.Helper()
 	d.terminate()
-	d.stopped()
+	d.ends("SIGTERM", 0)
 }
 
 func (d *daemon) terminate() {
@@ -228,19 +231,18 @@ func (d *daemon) terminate() {
 	}
 }
 
-func (d *daemon) stopped() {
+// ends waits until the daemon exits after what, with code and without VMs.
+func (d *daemon) ends(what string, code int) {
 	d.t.Helper()
 	select {
 	case <-d.exited:
 	case <-time.After(limit):
-		d.t.Fatalf("waited %s for forgehand to exit after SIGTERM", limit)
+		d.t.Fatalf("waited %s for forgehand to exit after %s", limit, what)
 	}
-	if code := d.cmd.ProcessState.ExitCode(); code != 0 {
-		d.t.Errorf("forgehand exited with code %d after SIGTERM, want 0", code)
+	if got := d.cmd.ProcessState.ExitCode(); got != code {
+		d.t.Errorf("forgehand exited with code %d after %s, want %d", got, what, code)
 	}
-	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
-		d.t.Errorf("forgehand left the VMs %v and the volumes %v behind", doms, vols)
-	}
+	d.empty()
 }
 
 // wait polls until ok, and fails the test when that takes longer than limit or
@@ -254,7 +256,10 @@ func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
 		}
 		select {
 		case <-d.exited:
-			d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			if !ok() {
+				d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			}
+			return
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -278,6 +283,11 @@ func (d *daemon) runnerOf(j *job) string {
 
 func (d *daemon) finish(j *job) {
 	d.t.Helper()
+	// Told that a job ended before it saw the job run, forgehand keeps the VM
+	// for two more minutes.
+	d.wait(fmt.Sprintf("forgehand to see job %d run", j.id), limit, func() bool {
+		return strings.Contains(d.metrics(), fmt.Sprintf("forgehand_started_jobs_total{scaleset=\"vmtest\"} %d\n", d.github.started()))
+	})
 	d.github.finish(j)
 	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
 }
@@ -298,6 +308,19 @@ func freeAddress(t *testing.T) string {
 	}
 	defer func() { _ = l.Close() }()
 	return l.Addr().String()
+}
+
+func (d *daemon) logged() string {
+	out, _ := os.ReadFile(d.log)
+	return string(out)
+}
+
+// empty checks that none of the daemon's VMs and volumes are left.
+func (d *daemon) empty() {
+	d.t.Helper()
+	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
+		d.t.Errorf("the VMs %v and the volumes %v are left behind", doms, vols)
+	}
 }
 
 func (d *daemon) metrics() string {
@@ -348,6 +371,18 @@ func virsh(t *testing.T, args ...string) string {
 		t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return string(out)
+}
+
+// addressOf returns the VM's address, or nothing while libvirt knows none.
+func addressOf(t *testing.T, vm string) string {
+	t.Helper()
+	for line := range strings.Lines(virsh(t, "domifaddr", vm)) {
+		if f := strings.Fields(line); len(f) == 4 && f[2] == "ipv4" {
+			address, _, _ := strings.Cut(f[3], "/")
+			return address
+		}
+	}
+	return ""
 }
 
 // qemus returns the process of each VM.
