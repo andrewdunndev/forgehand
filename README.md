@@ -69,17 +69,25 @@ Release binaries for linux amd64 and arm64 are on the
 [releases page](https://gitlab.com/dunn.dev/forgehand/-/releases).
 
 Or build from source with `mise install && just build`, which writes
-`bin/forgehand`. Install a plugin with `fleeting-artifact install <ref>` and `FLEETING_PLUGIN_PATH`
-set to the directory the unit sets (the plugin's README has its install line),
-or set `plugin` to a binary path.
+`bin/forgehand`.
 
-A service user other than the plugin's installer needs `go+rX` on the plugin directory, since a restrictive umask leaves it `0700`. On an SELinux host a directory made by hand for the binary starts as `usr_t`; `restorecon -RF` on it gives `bin_t`.
+Install the plugin with
+[fleeting-artifact](https://gitlab.com/gitlab-org/fleeting/fleeting-artifact) into the
+directory that the example unit sets, or set `plugin` to a binary path:
+
+```
+sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins fleeting-artifact install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3
+sudo chmod -R go+rX /usr/local/lib/fleeting
+```
+
+fleeting-artifact leaves the plugin readable only by the user that installed it, hence the `chmod`. `plugin` in the config must be the same reference. On an SELinux host a directory made by hand for the binary starts as `usr_t`; `restorecon -RF` on it gives `bin_t`.
 
 ## Quickstart
 
 ```
 curl -O https://gitlab.com/dunn.dev/forgehand/-/raw/main/examples/forgehand.toml
 $EDITOR forgehand.toml
+export FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins
 forgehand check -c forgehand.toml
 forgehand run -c forgehand.toml
 ```
@@ -93,7 +101,7 @@ sudo loginctl enable-linger forgehand
 sudo -u forgehand mkdir -p ~forgehand/.config/forgehand ~forgehand/.config/systemd/user
 sudo install -o forgehand -m 0600 forgehand.toml app.pem ~forgehand/.config/forgehand/
 sudo install -o forgehand -m 0644 forgehand.service ~forgehand/.config/systemd/user/
-sudo -u forgehand /usr/local/bin/forgehand check -c ~forgehand/.config/forgehand/forgehand.toml
+sudo -u forgehand FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins /usr/local/bin/forgehand check -c ~forgehand/.config/forgehand/forgehand.toml
 sudo -u forgehand XDG_RUNTIME_DIR=/run/user/$(id -u forgehand) systemctl --user enable --now forgehand
 ```
 
