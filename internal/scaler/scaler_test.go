@@ -2011,6 +2011,7 @@ func TestReapingAndAdoptedJobsAreNotWaiting(t *testing.T) {
 	r.restore("old-1", "vm-2")
 	r.wantState("vm-2", Adopting)
 	r.wantJobs(0, 0)
+	r.settledAdopting("vm-1")
 	r.settledAdopting("vm-2")
 	r.api.SetRemoveErr(scaleset.JobStillRunningError)
 	r.scale(nil)
