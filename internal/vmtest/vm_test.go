@@ -1,0 +1,334 @@
+// Package vmtest runs the real daemon and the real fleeting-plugin-libvirt
+// against real VMs. Only GitHub and the actions runner are stood in for.
+package vmtest
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	// pluginEnv names a fleeting-plugin-libvirt binary, and volumeEnv a volume
+	// in the pool "images" that boots under BIOS and takes the plugin's key for
+	// root. The plugin's scripts/vm-suite.sh sets up both.
+	pluginEnv = "FORGEHAND_LIBVIRT_PLUGIN"
+	volumeEnv = "FLEETING_LIBVIRT_BASE_VOLUME"
+
+	// vmLimit bounds a wait that includes booting a VM.
+	vmLimit = 2 * time.Minute
+	limit   = 30 * time.Second
+)
+
+// TestJob takes one job from GitHub's offer to a deleted VM.
+func TestJob(t *testing.T) {
+	d := startDaemon(t, "job-", 1, 0)
+	j := d.github.queue()
+	vm := d.runnerOf(j)
+	if got := d.domains(); !slices.Equal(got, []string{vm}) {
+		t.Errorf("runner %s has the job, but the VMs are %v", vm, got)
+	}
+	if got := d.volumes(); !slices.Equal(got, []string{vm}) {
+		t.Errorf("runner %s has the job, but the volumes are %v", vm, got)
+	}
+	d.finish(j)
+	d.gone(vm)
+	d.stop()
+}
+
+// TestLibvirtdRestart restarts libvirtd under a VM that runs a job and an idle
+// one. Both must live on, and the daemon must still delete and create VMs.
+func TestLibvirtdRestart(t *testing.T) {
+	d := startDaemon(t, "libvirtd-", 3, 1)
+	first := d.github.queue()
+	busy := d.runnerOf(first)
+	d.wait("a second VM to be ready and idle", vmLimit, func() bool {
+		m := d.metrics()
+		return strings.Contains(m, `state="acquired"} 1`) && strings.Contains(m, `state="idle"} 1`)
+	})
+	before := d.domains()
+	if len(before) != 2 || !slices.Contains(before, busy) {
+		t.Fatalf("the VMs are %v, want %s and an idle one", before, busy)
+	}
+	vms := d.qemus(before)
+
+	d.restartLibvirtd()
+
+	if after := d.qemus(before); !slices.Equal(after, vms) {
+		t.Fatalf("the QEMU processes of %v were %v and are %v after the restart", before, vms, after)
+	}
+	d.finish(first)
+	d.gone(busy)
+
+	// One of these takes the idle VM, so the other needs a new one.
+	next := []*job{d.github.queue(), d.github.queue()}
+	created := 0
+	for _, j := range next {
+		if !slices.Contains(before, d.runnerOf(j)) {
+			created++
+		}
+	}
+	if created != 1 {
+		t.Errorf("%d of 2 jobs ran on a VM created after the restart, want 1", created)
+	}
+	for _, j := range next {
+		d.finish(j)
+	}
+	d.stop()
+}
+
+// daemon is a running forgehand with one scale set, whose VMs carry prefix.
+type daemon struct {
+	t       *testing.T
+	github  *standIn
+	prefix  string
+	address string
+	cmd     *exec.Cmd
+	exited  chan struct{}
+}
+
+func startDaemon(t *testing.T, prefix string, maxInstances, idle int) *daemon {
+	t.Helper()
+	plugin, volume := os.Getenv(pluginEnv), os.Getenv(volumeEnv)
+	if plugin == "" || volume == "" {
+		t.Skipf("%s and %s are not set", pluginEnv, volumeEnv)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "forgehand")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/forgehand").CombinedOutput(); err != nil {
+		t.Fatalf("building forgehand: %v\n%s", err, out)
+	}
+	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress(t), exited: make(chan struct{})}
+
+	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n"
+	conf := filepath.Join(dir, "forgehand.toml")
+	if err := os.WriteFile(conf, fmt.Appendf(nil, `
+log_level = "debug"
+listen_address = %q
+[[scalesets]]
+name = "vmtest"
+url = "https://github.com/owner/repo"
+labels = ["vmtest"]
+[scalesets.github_app]
+client_id = "stand-in"
+installation_id = 1
+private_key_path = %q
+[scalesets.runner]
+dir = "/opt/actions-runner"
+[scalesets.autoscaler]
+plugin = %q
+max_instances = %d
+instance_ready_command = %q
+[scalesets.autoscaler.plugin_config]
+pool_name = "images"
+base_volume_name = %q
+name_prefix = %q
+firmware = "bios"
+vcpu_count = 1
+memory_mib = 768
+[scalesets.autoscaler.connector_config]
+username = "root"
+[[scalesets.autoscaler.policy]]
+idle_count = %d
+`, d.address, d.github.appKey, plugin, maxInstances, install, volume, prefix, idle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err := os.Create(filepath.Join(dir, "forgehand.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.cmd = exec.Command(bin, "run", "-c", conf)
+	d.cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
+	d.cmd.Stdout, d.cmd.Stderr = log, log
+	if err := d.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = d.cmd.Wait()
+		close(d.exited)
+	}()
+	t.Cleanup(func() {
+		_ = d.cmd.Process.Kill()
+		<-d.exited
+		if t.Failed() {
+			out, _ := os.ReadFile(log.Name())
+			lines := strings.SplitAfter(string(out), "\n")
+			t.Logf("the end of forgehand's log:\n%s", strings.Join(lines[max(0, len(lines)-60):], ""))
+		}
+	})
+	return d
+}
+
+// stop ends the daemon as a service manager does. It must delete its VMs.
+func (d *daemon) stop() {
+	d.t.Helper()
+	if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		d.t.Fatal(err)
+	}
+	select {
+	case <-d.exited:
+	case <-time.After(time.Minute):
+		d.t.Fatal("waited 1m0s for forgehand to exit after SIGTERM")
+	}
+	if code := d.cmd.ProcessState.ExitCode(); code != 0 {
+		d.t.Errorf("forgehand exited with code %d after SIGTERM, want 0", code)
+	}
+	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
+		d.t.Errorf("forgehand left the VMs %v and the volumes %v behind", doms, vols)
+	}
+}
+
+// wait polls until ok, and fails the test when that takes longer than limit or
+// the daemon exits first.
+func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
+	d.t.Helper()
+	for end := time.Now().Add(limit); !ok(); {
+		if time.Now().After(end) {
+			d.t.Fatalf("waited %s for %s", limit, what)
+		}
+		select {
+		case <-d.exited:
+			d.t.Fatalf("forgehand exited while the test waited for %s", what)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// runnerOf waits until a runner takes j and returns its name, which is its
+// VM's too.
+func (d *daemon) runnerOf(j *job) string {
+	d.t.Helper()
+	d.wait(fmt.Sprintf("a runner to take job %d", j.id), vmLimit, func() bool { return d.github.runner(j) != "" })
+	return d.github.runner(j)
+}
+
+func (d *daemon) finish(j *job) {
+	d.t.Helper()
+	d.github.finish(j)
+	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
+}
+
+func (d *daemon) gone(vm string) {
+	d.t.Helper()
+	d.wait("VM "+vm+" and its volume to be deleted after its job", limit, func() bool {
+		return !slices.Contains(d.domains(), vm) && !slices.Contains(d.volumes(), vm)
+	})
+}
+
+// freeAddress is a loopback address that nothing listens on.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+func (d *daemon) metrics() string {
+	resp, err := http.Get("http://" + d.address + "/metrics")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+// domains lists the daemon's VMs, and volumes its volumes.
+func (d *daemon) domains() []string {
+	d.t.Helper()
+	return d.virsh("list", "--all", "--name")
+}
+
+func (d *daemon) volumes() []string {
+	d.t.Helper()
+	return d.virsh("vol-list", "--pool", "images")
+}
+
+// virsh returns the first word of each line of the command's output that
+// starts with the daemon's prefix.
+func (d *daemon) virsh(args ...string) []string {
+	d.t.Helper()
+	var stderr bytes.Buffer
+	cmd := exec.Command("virsh", append([]string{"--connect", "qemu:///system"}, args...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		d.t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	var names []string
+	for line := range strings.Lines(string(out)) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
+			names = append(names, f[0])
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// qemus returns the process of each VM.
+func (d *daemon) qemus(vms []string) []int {
+	d.t.Helper()
+	var pids []int
+	for _, vm := range vms {
+		found := processes(func(args []string) bool { return slices.Contains(args, "guest="+vm+",debug-threads=on") })
+		if len(found) != 1 {
+			d.t.Fatalf("VM %s has the QEMU processes %v, want one", vm, found)
+		}
+		pids = append(pids, found[0])
+	}
+	return pids
+}
+
+// restartLibvirtd does what a service manager would, and returns once the new
+// libvirtd answers.
+func (d *daemon) restartLibvirtd() {
+	d.t.Helper()
+	running := func() []int {
+		return processes(func(args []string) bool { return filepath.Base(args[0]) == "libvirtd" })
+	}
+	old := running()
+	if len(old) != 1 {
+		d.t.Fatalf("the libvirtd processes are %v, want one", old)
+	}
+	if err := syscall.Kill(old[0], syscall.SIGTERM); err != nil {
+		d.t.Fatal(err)
+	}
+	d.wait("libvirtd to exit after SIGTERM", limit, func() bool { return len(running()) == 0 })
+	if err := exec.Command("libvirtd", "--daemon").Run(); err != nil {
+		d.t.Fatalf("starting libvirtd again: %v", err)
+	}
+	if now := running(); len(now) != 1 || now[0] == old[0] {
+		d.t.Fatalf("libvirtd was process %v and is %v after the restart", old, now)
+	}
+}
+
+// processes lists the processes whose arguments match. A process that has
+// exited but was not reaped has no arguments, so it does not count.
+func processes(match func(args []string) bool) []int {
+	var pids []int
+	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, file := range files {
+		raw, _ := os.ReadFile(file)
+		if len(raw) == 0 || !match(strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")) {
+			continue
+		}
+		pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(file)))
+		pids = append(pids, pid)
+	}
+	return pids
+}

@@ -48,7 +48,7 @@ func TestRunnerRelease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, marker := range []string{markerListening, markerRunning} {
+		for _, marker := range []string{MarkerListening, MarkerRunning} {
 			if !bytes.Contains(dll, utf16le(marker)) {
 				t.Errorf("%s no longer contains %q: find the runner's new wording and change the marker in runner.go", assembly, marker)
 			}
@@ -60,7 +60,7 @@ func TestRunnerRelease(t *testing.T) {
 		if code != 0 {
 			t.Errorf("exit code %d after a job, want 0", code)
 		}
-		for event, marker := range map[string]string{"listening": markerListening, "running": markerRunning} {
+		for event, marker := range map[string]string{"listening": MarkerListening, "running": MarkerRunning} {
 			if !strings.Contains(","+events+",", ","+event+",") {
 				t.Errorf("the runner never printed %q", marker)
 			}

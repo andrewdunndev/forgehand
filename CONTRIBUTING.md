@@ -31,6 +31,11 @@ same, unpack a runner release for your machine and name its directory:
 FORGEHAND_RUNNER_RELEASE=/path/to/runner go test -v -run TestRunnerRelease ./internal/runner/
 ```
 
+The CI job `vm-suite` runs the daemon and fleeting-plugin-libvirt on real VMs,
+again with a stand-in for GitHub. The tests are in `internal/vmtest`; they skip
+without the libvirt that the plugin's `scripts/vm-suite.sh` sets up, and that
+script is only for a throwaway machine.
+
 ## Conventions
 
 - Errors say what to do next, not only what went wrong.

@@ -22,10 +22,13 @@ import (
 	"gitlab.com/dunn.dev/forgehand/internal/scaler"
 )
 
+// The lines of the runner's output that forgehand acts on.
 const (
-	markerListening = "Listening for Jobs"
-	markerRunning   = "Running job:"
+	MarkerListening = "Listening for Jobs"
+	MarkerRunning   = "Running job:"
+)
 
+const (
 	lostWindow   = 5 * time.Minute
 	pollInterval = 5 * time.Second
 	diagLimit    = 16 << 10
@@ -150,9 +153,9 @@ func (r *Runner) Diag(ctx context.Context, inst fleet.Instance) string {
 func (r *Runner) marker(line string, hooks scaler.Hooks) {
 	r.log.Debug("runner", "line", line)
 	switch {
-	case strings.Contains(line, markerListening):
+	case strings.Contains(line, MarkerListening):
 		hooks.Listening()
-	case strings.Contains(line, markerRunning):
+	case strings.Contains(line, MarkerRunning):
 		hooks.RunningJob()
 	}
 }
@@ -255,7 +258,7 @@ while [ ! -e runner.exit ]; do
 done) &
 bin/Runner.Listener run --once
 echo $? > runner.exit' > runner.log 2>&1 < /dev/null &)
-`, quote(dir), markerRunning, guardAfter/guardTick, guardAfter, (guardAfter+killGrace)/guardTick, guardTick.Seconds()) + followBody
+`, quote(dir), MarkerRunning, guardAfter/guardTick, guardAfter, (guardAfter+killGrace)/guardTick, guardTick.Seconds()) + followBody
 }
 
 func followScript(dir string) string {
