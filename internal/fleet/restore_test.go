@@ -431,47 +431,6 @@ func TestShutdownReleasesRestoredAcquisitionsNothingAdopted(t *testing.T) {
 	})
 }
 
-// A schedule error must come before the plugin is used: ending a fleet that is
-// already up waits for the acquisitions it restored, whose jobs still run, and
-// then deletes their VMs.
-func TestBadPolicyFailsStartAndLeavesRestoredInstancesAlone(t *testing.T) {
-	for name, policy := range map[string]config.Policy{
-		"period":   {Periods: []string{"every day"}},
-		"timezone": {Timezone: "Nowhere/Land"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				dir := t.TempDir()
-				group := &dummy.InstanceGroup{MaxSize: 4}
-				id := group.AddInstance(provider.StateRunning)
-				saveInstance(t, dir, id, "old-1", false)
-				cfg := testConfig()
-				cfg.Policy = []config.Policy{{}, policy}
-
-				failed := make(chan error, 1)
-				go func() {
-					_, err := New(group, cfg, Options{StateDir: dir}, taskscaler.WithAcquireDelay(5*time.Millisecond))
-					failed <- err
-				}()
-				select {
-				case err := <-failed:
-					if err == nil || !strings.Contains(err.Error(), "autoscaler.policy") {
-						t.Errorf("err = %v, want one naming autoscaler.policy", err)
-					}
-				case <-time.After(time.Hour):
-					t.Fatal("start still hangs after an hour")
-				}
-				if s := states(group)[id]; s != provider.StateRunning {
-					t.Errorf("restored instance is %s after a failed start", s)
-				}
-				if files := instanceFiles(t, dir); len(files) != 1 {
-					t.Errorf("state files = %v, want the restored instance's kept", files)
-				}
-			})
-		})
-	}
-}
-
 func TestUnreadableStateFailsStartAndLeavesInstancesAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()

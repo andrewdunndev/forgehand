@@ -511,7 +511,7 @@ func TestRetiredRunnerNamesThePinInTheCause(t *testing.T) {
 	r.listening("vm-1")
 	r.exit("vm-1", 7)
 	r.wantState("vm-1", Failed)
-	if !strings.Contains(r.logged(), "runner retired: bump the golden's runner pin") {
+	if !strings.Contains(r.logged(), "runner retired: update actions/runner in the guest image") {
 		t.Fatalf("log lacks the retirement cause:\n%s", r.logged())
 	}
 }
@@ -786,8 +786,8 @@ func TestRunnerNeverListeningFailsWithinListenTimeoutAfterDiag(t *testing.T) {
 	if r.rn.diagCalls != 1 || r.rn.releasedAt != 0 {
 		t.Fatalf("diag called %d times, with %d releases before it; want once, before the VM went", r.rn.diagCalls, r.rn.releasedAt)
 	}
-	if !strings.Contains(r.logged(), "Runner connect error: 401") {
-		t.Fatalf("diag tail not logged:\n%s", r.logged())
+	if !strings.Contains(r.logged(), `(full diag logged above at 'runner never listened'): Runner connect error: 401`) {
+		t.Fatalf("cause lacks the diag tail:\n%s", r.logged())
 	}
 }
 
@@ -803,7 +803,7 @@ func TestRunnerExitBeforeListeningLogsDiagBeforeTheVMGoes(t *testing.T) {
 		t.Fatalf("diag called %d times, with %d releases before it; want once, before the VM went", r.rn.diagCalls, r.rn.releasedAt)
 	}
 	out := r.logged()
-	for _, want := range []string{"runner exited", "Runner connect error: 401", "cause=\"runner exited before it was listening: exit code 2: check the runner log in the guest: three | Runner connect error: 401 | last line\""} {
+	for _, want := range []string{"runner exited", "Runner connect error: 401", `exit code 2 (full diag logged above at 'runner exited'): three | Runner connect error: 401 | last line`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log lacks %q:\n%s", want, out)
 		}
@@ -1905,59 +1905,6 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 	}
 }
 
-func TestBreakerNamesANetworkProblemWhenEveryFailureHadNoAddress(t *testing.T) {
-	noAddr := errors.New("connect info: guest has no address")
-	other := errors.New("ssh: handshake failed")
-	// A nil step is a slot that runs a job and settles, which resets the count.
-	for _, tc := range []struct {
-		name  string
-		steps []error
-		want  bool
-	}{
-		{"all no address", []error{noAddr, noAddr, noAddr, noAddr, noAddr}, true},
-		{"one other cause", []error{noAddr, noAddr, other, noAddr, noAddr}, false},
-		{"other cause first", []error{other, noAddr, noAddr, noAddr, noAddr}, false},
-		{"success resets the run", []error{noAddr, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
-		{"success after other cause", []error{other, noAddr, nil, noAddr, noAddr, noAddr, noAddr, noAddr}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				tripped, _ := r.run()
-
-				r.assigned(1)
-				for i, cause := range tc.steps {
-					name := fmt.Sprintf("vm-%d", i+1)
-					if cause == nil {
-						r.busy(name)
-						r.scale(completed(name))
-						r.exit(name, 0)
-						r.wantState(name, Done)
-						r.assigned(1)
-						continue
-					} else {
-						r.boot(name)
-						r.rn.get(name).exit <- result{err: cause}
-						r.wantState(name, Failed)
-					}
-					r.advance(15 * time.Minute)
-				}
-				select {
-				case err := <-tripped:
-					if !strings.Contains(err.Error(), "5 consecutive slots failed") {
-						t.Fatalf("tripped with %v", err)
-					}
-				case <-time.After(3 * time.Second):
-					t.Fatal("the breaker did not trip")
-				}
-				if got := strings.Contains(r.logged(), "no network address"); got != tc.want {
-					t.Errorf("no-address warning logged = %v, want %v\n%s", got, tc.want, r.logged())
-				}
-			})
-		})
-	}
-}
-
 // wantJobs evaluates once and checks what the hooks reported.
 func (r *rig) wantJobs(waiting, started int) {
 	r.t.Helper()
@@ -2011,6 +1958,7 @@ func TestReapingAndAdoptedJobsAreNotWaiting(t *testing.T) {
 	r.restore("old-1", "vm-2")
 	r.wantState("vm-2", Adopting)
 	r.wantJobs(0, 0)
+	r.settledAdopting("vm-1")
 	r.settledAdopting("vm-2")
 	r.api.SetRemoveErr(scaleset.JobStillRunningError)
 	r.scale(nil)

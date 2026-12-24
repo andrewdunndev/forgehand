@@ -184,6 +184,15 @@ func TestCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("self-update allowed", func(t *testing.T) {
+		api := github.NewFake()
+		api.Sets["example"] = &scaleset.RunnerScaleSet{ID: 9, Labels: []scaleset.Label{{Name: "self-hosted"}, {Name: "example"}}}
+		err := checkDaemon(t, api, nil).check(ctx, &bytes.Buffer{})
+		if !errors.Is(err, github.ErrUpdateEnabled) || !strings.Contains(err.Error(), "rename the scale set") || strings.Contains(err.Error(), "client_id") {
+			t.Errorf("err = %v", err)
+		}
+	})
+
 	t.Run("auth failure names the next action", func(t *testing.T) {
 		api := github.NewFake()
 		api.GetScaleSetErr = errors.New("404 installation not found")
