@@ -14,22 +14,34 @@ import (
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 )
 
-// slowGroup takes a while to create an instance.
+// slowGroup takes a while to create an instance, and lists it as creating for
+// a while after that.
 type slowGroup struct {
 	*dummy.InstanceGroup
-	takes   time.Duration
-	started atomic.Bool
+	takes, boots time.Duration
+	started      atomic.Bool
+	running      time.Time
 }
 
 func (g *slowGroup) Increase(ctx context.Context, n int) (int, error) {
 	g.started.Store(true)
 	time.Sleep(g.takes)
+	g.running = time.Now().Add(g.boots)
 	return g.InstanceGroup.Increase(ctx, n)
 }
 
-func startCreating(t *testing.T, takes time.Duration) (Fleet, *slowGroup) {
+func (g *slowGroup) Update(ctx context.Context, fn func(string, provider.State)) error {
+	return g.InstanceGroup.Update(ctx, func(id string, state provider.State) {
+		if state == provider.StateRunning && time.Now().Before(g.running) {
+			state = provider.StateCreating
+		}
+		fn(id, state)
+	})
+}
+
+func startCreating(t *testing.T, takes, boots time.Duration) (Fleet, *slowGroup) {
 	t.Helper()
-	group := &slowGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}, takes: takes}
+	group := &slowGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}, takes: takes, boots: boots}
 	cfg := testConfig()
 	cfg.UpdateIntervalWhenExpecting = config.Duration(500 * time.Millisecond)
 	cfg.Policy = []config.Policy{{Periods: []string{"* * * * *"}, IdleCount: 1}}
@@ -42,13 +54,17 @@ func startCreating(t *testing.T, takes time.Duration) (Fleet, *slowGroup) {
 }
 
 func TestShutdownDeletesInstancesStillBeingCreated(t *testing.T) {
-	for name, takes := range map[string]time.Duration{
-		"created but not discovered": 0,
-		"Increase still running":     3 * time.Second,
+	for _, tt := range []struct {
+		name         string
+		takes, boots time.Duration
+	}{
+		{name: "created but not listed"},
+		{name: "Increase still running", takes: 3 * time.Second},
+		{name: "listed as creating", boots: 3 * time.Second},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f, group := startCreating(t, takes)
+				f, group := startCreating(t, tt.takes, tt.boots)
 				synctest.Wait()
 				for id, st := range states(group.InstanceGroup) {
 					if st != provider.StateCreating {
@@ -82,7 +98,7 @@ func TestShutdownGivesUpOnACreationThatHangs(t *testing.T) {
 	} {
 		t.Run(tt.timeout.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f, group := startCreating(t, time.Hour)
+				f, group := startCreating(t, time.Hour, 0)
 				ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
 				defer cancel()
 				start := time.Now()
