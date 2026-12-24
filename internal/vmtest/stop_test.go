@@ -10,7 +10,7 @@ import (
 // TestStopDuringCreation stops the daemon while the plugin creates a VM that
 // the daemon has not discovered yet. Neither the VM nor its volume may stay.
 func TestStopDuringCreation(t *testing.T) {
-	d := startDaemon(t, "stop-", 1, 1)
+	d := startDaemon(t, "stop-", 1, 1, extra{})
 	discovered := func() bool {
 		log, err := os.ReadFile(d.cmd.Stdout.(*os.File).Name())
 		if err != nil {
@@ -34,7 +34,7 @@ func TestStopDuringCreation(t *testing.T) {
 	if err := d.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	d.stopped()
+	d.ends("SIGTERM", 0)
 	if !discovered() {
 		t.Error("the daemon's log never names the discovery of the VM, so this test cannot tell when it happens")
 	}

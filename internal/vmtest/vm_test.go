@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,11 +33,13 @@ const (
 	// callLimit bounds one question to libvirt or the daemon, so that a wait
 	// on one that hangs still ends and says what it waited for.
 	callLimit = 20 * time.Second
+
+	memoryMiB = 768
 )
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
 func TestJob(t *testing.T) {
-	d := startDaemon(t, "job-", 1, 0)
+	d := startDaemon(t, "job-", 1, 0, extra{})
 	j := d.github.queue()
 	vm := d.runnerOf(j)
 	if got := d.domains(); !slices.Equal(got, []string{vm}) {
@@ -55,7 +57,7 @@ func TestJob(t *testing.T) {
 // and an idle one. Both must live on, and forgehand must still delete and
 // create VMs. The plugin's connection is to virtproxyd, which stays open.
 func TestLibvirtRestart(t *testing.T) {
-	d := startDaemon(t, "restart-", 3, 1)
+	d := startDaemon(t, "restart-", 3, 1, extra{})
 	first := d.github.queue()
 	busy := d.runnerOf(first)
 	d.wait("a second VM to be ready and idle", vmLimit, func() bool {
@@ -103,30 +105,50 @@ func TestLibvirtRestart(t *testing.T) {
 	d.stop()
 }
 
-// daemon is a running forgehand with one scale set, whose VMs carry prefix.
+// daemon is a running forgehand with one scale set, whose VMs carry prefix. In
+// TestReapRunner it is a gitlab-runner, with neither github nor address.
 type daemon struct {
 	t       *testing.T
 	github  *standIn
 	prefix  string
 	address string
+	log     string
 	cmd     *exec.Cmd
 	exited  chan struct{}
 }
 
-func startDaemon(t *testing.T, prefix string, maxInstances, idle int) *daemon {
+// extra is configuration that only some tests need.
+type extra struct {
+	runner string // more keys of the runner table
+	plugin string // more keys of plugin_config
+	ready  string // more commands for a VM that has booted
+	script string // in place of runnerScript
+}
+
+// suite returns the plugin and the base volume to test with.
+func suite(t *testing.T) (plugin, volume string) {
 	t.Helper()
-	plugin, volume := os.Getenv(pluginEnv), os.Getenv(volumeEnv)
+	plugin, volume = os.Getenv(pluginEnv), os.Getenv(volumeEnv)
 	if plugin == "" || volume == "" {
 		t.Skipf("%s and %s are not set", pluginEnv, volumeEnv)
 	}
+	return plugin, volume
+}
+
+func startDaemon(t *testing.T, prefix string, maxInstances, idle int, more extra) *daemon {
+	t.Helper()
+	plugin, volume := suite(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "forgehand")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/forgehand").CombinedOutput(); err != nil {
 		t.Fatalf("building forgehand: %v\n%s", err, out)
 	}
-	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress(t), exited: make(chan struct{})}
+	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress()}
 
-	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n"
+	if more.script == "" {
+		more.script = runnerScript
+	}
+	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + more.script + "EOF\n" + more.ready
 	conf := filepath.Join(dir, "forgehand.toml")
 	if err := os.WriteFile(conf, fmt.Appendf(nil, `
 listen_address = %q
@@ -140,6 +162,7 @@ installation_id = 1
 private_key_path = %q
 [scalesets.runner]
 dir = "/opt/actions-runner"
+%s
 [scalesets.autoscaler]
 plugin = %q
 max_instances = %d
@@ -150,46 +173,55 @@ base_volume_name = %q
 name_prefix = %q
 firmware = "bios"
 vcpu_count = 1
-memory_mib = 768
+memory_mib = %d
+%s
 [scalesets.autoscaler.connector_config]
 username = "root"
 [[scalesets.autoscaler.policy]]
 idle_count = %d
-`, d.address, d.github.appKey, plugin, maxInstances, install, volume, prefix, idle), 0o600); err != nil {
+`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, memoryMiB, more.plugin, idle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	log, err := os.Create(filepath.Join(dir, "forgehand.log"))
+	cmd := exec.Command(bin, "run", "-c", conf)
+	cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
+	d.start(cmd)
+	return d
+}
+
+// start runs cmd as the daemon, in a process group that its plugin shares.
+func (d *daemon) start(cmd *exec.Cmd) {
+	d.t.Helper()
+	d.log = filepath.Join(d.t.TempDir(), "log")
+	log, err := os.Create(d.log)
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
-	d.cmd = exec.Command(bin, "run", "-c", conf)
-	d.cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
-	d.cmd.Stdout, d.cmd.Stderr = log, log
-	if err := d.cmd.Start(); err != nil {
-		t.Fatal(err)
+	d.cmd, d.exited = cmd, make(chan struct{})
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		d.t.Fatal(err)
 	}
 	go func() {
-		_ = d.cmd.Wait()
+		_ = cmd.Wait()
 		close(d.exited)
 	}()
-	t.Cleanup(func() {
-		_ = d.cmd.Process.Kill()
+	d.t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-d.exited
-		if t.Failed() {
-			out, _ := os.ReadFile(log.Name())
-			lines := strings.SplitAfter(string(out), "\n")
-			t.Logf("the end of forgehand's log:\n%s", strings.Join(lines[max(0, len(lines)-40):], ""))
+		if d.t.Failed() {
+			lines := strings.SplitAfter(d.logged(), "\n")
+			d.t.Logf("the end of the log of %s:\n%s", filepath.Base(cmd.Path), strings.Join(lines[max(0, len(lines)-40):], ""))
 		}
 	})
-	return d
 }
 
 // stop ends the daemon as a service manager does. It must delete its VMs.
 func (d *daemon) stop() {
 	d.t.Helper()
 	d.terminate()
-	d.stopped()
+	d.ends("SIGTERM", 0)
 }
 
 func (d *daemon) terminate() {
@@ -199,34 +231,45 @@ func (d *daemon) terminate() {
 	}
 }
 
-func (d *daemon) stopped() {
+// ends waits until the daemon exits after what, with code and without VMs.
+func (d *daemon) ends(what string, code int) {
 	d.t.Helper()
 	select {
 	case <-d.exited:
 	case <-time.After(limit):
-		d.t.Fatalf("waited %s for forgehand to exit after SIGTERM", limit)
+		d.t.Fatalf("waited %s for forgehand to exit after %s", limit, what)
 	}
-	if code := d.cmd.ProcessState.ExitCode(); code != 0 {
-		d.t.Errorf("forgehand exited with code %d after SIGTERM, want 0", code)
+	if got := d.cmd.ProcessState.ExitCode(); got != code {
+		d.t.Errorf("forgehand exited with code %d after %s, want %d", got, what, code)
 	}
-	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
-		d.t.Errorf("forgehand left the VMs %v and the volumes %v behind", doms, vols)
-	}
+	d.empty()
 }
 
 // wait polls until ok, and fails the test when that takes longer than limit or
 // the daemon exits first.
 func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
 	d.t.Helper()
+	defer logWait(d.t, what, time.Now())
 	for end := time.Now().Add(limit); !ok(); {
 		if time.Now().After(end) {
 			d.t.Fatalf("waited %s for %s", limit, what)
 		}
 		select {
 		case <-d.exited:
-			d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			if !ok() {
+				d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			}
+			return
 		case <-time.After(200 * time.Millisecond):
 		}
+	}
+}
+
+// logWait shows which wait made a slow run slow.
+func logWait(t *testing.T, what string, start time.Time) {
+	t.Helper()
+	if took := time.Since(start).Round(time.Second); took > 0 {
+		t.Logf("%s after waiting for %s", took, what)
 	}
 }
 
@@ -240,6 +283,11 @@ func (d *daemon) runnerOf(j *job) string {
 
 func (d *daemon) finish(j *job) {
 	d.t.Helper()
+	// Told that a job ended before it saw the job run, forgehand keeps the VM
+	// for two more minutes.
+	d.wait(fmt.Sprintf("forgehand to see job %d run", j.id), limit, func() bool {
+		return strings.Contains(d.metrics(), fmt.Sprintf("forgehand_started_jobs_total{scaleset=\"vmtest\"} %d\n", d.github.started()))
+	})
 	d.github.finish(j)
 	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
 }
@@ -251,15 +299,26 @@ func (d *daemon) gone(vm string) {
 	})
 }
 
-// freeAddress is a loopback address that nothing listens on.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+var lastPort atomic.Int32
+
+// freeAddress returns a loopback address for one daemon. Its port is below
+// those that Linux gives to a listener on port 0, so no such listener can take
+// it before the daemon does.
+func freeAddress() string {
+	return fmt.Sprintf("127.0.0.1:%d", 20000+lastPort.Add(1))
+}
+
+func (d *daemon) logged() string {
+	out, _ := os.ReadFile(d.log)
+	return string(out)
+}
+
+// empty checks that none of the daemon's VMs and volumes are left.
+func (d *daemon) empty() {
+	d.t.Helper()
+	if doms, vols := d.domains(), d.volumes(); len(doms)+len(vols) > 0 {
+		d.t.Errorf("the VMs %v and the volumes %v are left behind", doms, vols)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
 }
 
 func (d *daemon) metrics() string {
@@ -288,6 +347,18 @@ func (d *daemon) volumes() []string {
 // starts with the daemon's prefix.
 func (d *daemon) virsh(args ...string) []string {
 	d.t.Helper()
+	var names []string
+	for line := range strings.Lines(virsh(d.t, args...)) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
+			names = append(names, f[0])
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func virsh(t *testing.T, args ...string) string {
+	t.Helper()
 	var stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
@@ -295,16 +366,21 @@ func (d *daemon) virsh(args ...string) []string {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		d.t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
-	var names []string
-	for line := range strings.Lines(string(out)) {
-		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
-			names = append(names, f[0])
+	return string(out)
+}
+
+// addressOf returns the VM's address, or nothing while libvirt knows none.
+func addressOf(t *testing.T, vm string) string {
+	t.Helper()
+	for line := range strings.Lines(virsh(t, "domifaddr", vm)) {
+		if f := strings.Fields(line); len(f) == 4 && f[2] == "ipv4" {
+			address, _, _ := strings.Cut(f[3], "/")
+			return address
 		}
 	}
-	slices.Sort(names)
-	return names
+	return ""
 }
 
 // qemus returns the process of each VM.
@@ -339,9 +415,11 @@ func (d *daemon) restartLibvirt() {
 	if err := exec.Command("virtqemud", "--daemon").Run(); err != nil {
 		d.t.Fatalf("starting virtqemud again: %v", err)
 	}
-	if now := running(); len(now) != 1 || now[0] == old[0] {
-		d.t.Fatalf("virtqemud was process %v and is %v after the restart", old, now)
-	}
+	// The process that puts virtqemud in the background can outlast the command.
+	d.wait("exactly one new virtqemud to be left", limit, func() bool {
+		now := running()
+		return len(now) == 1 && now[0] != old[0]
+	})
 }
 
 // processes lists the processes whose arguments match. A process that has

@@ -34,7 +34,9 @@ FORGEHAND_RUNNER_RELEASE=/path/to/runner go test -v -run TestRunnerRelease ./int
 The CI job `vm-suite` runs the daemon and fleeting-plugin-libvirt on real VMs,
 again with a stand-in for GitHub. The tests are in `internal/vmtest`; they skip
 without the libvirt that the plugin's `scripts/vm-suite.sh` sets up, and that
-script is only for a throwaway machine.
+script is only for a throwaway machine. A merge request runs them with `-short`,
+which leaves out those that wait minutes for a lease to run out. To run all of
+them on a branch, start its pipeline by hand.
 
 ## Conventions
 
