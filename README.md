@@ -10,16 +10,9 @@ forgehand is a daemon that runs each GitHub Actions job on a virtual machine mad
 
 ## How a job runs
 
-```mermaid
-flowchart LR
-  F["forgehand"] -->|"asks for jobs"| G["GitHub"]
-  F -->|"asks for a VM"| P["fleeting plugin"]
-  P -->|"creates and deletes"| V["fresh VM"]
-  F -->|"starts the runner over SSH"| V
-  V -->|"runs the job"| G
-```
+![forgehand, a daemon on your host, asks GitHub for jobs over outbound connections only, creates a fresh VM for each job and deletes it when the job ends.](diagrams/how-a-job-runs.svg)
 
-forgehand and the runner both connect out to GitHub, so nothing has to reach your host from the internet.
+The runner connects out to GitHub too, so nothing has to reach your host from the internet.
 
 A [fleeting](https://gitlab.com/gitlab-org/fleeting/fleeting) plugin is a small program that creates VMs on one kind of host or cloud. GitLab's runner uses the same plugins.
 
@@ -124,7 +117,7 @@ Read the log with the command above. The message usually names the next step.
 | `connection preparation failed` | The VM got no address or its SSH port never opened. Check that the libvirt network is active and that `DHCPSERVER` is its address. |
 | `ready up preparation failed` | SSH refused the login, or `instance_ready_command` failed. Compare `username` and the image with [what the image needs](docs/configuration.md#what-any-image-needs). |
 | `no instance within instance_acquire_timeout` | The host is full, or the plugin cannot create VMs. Its errors are further up in the log. |
-| `update actions/runner in the guest image` | GitHub no longer accepts that runner version: [build a new image](docs/operations.md#update-the-guest-image). |
+| `runner retired` | GitHub no longer accepts that runner version: [build a new image](docs/operations.md#update-the-guest-image). |
 | `5 consecutive slots failed` | Jobs keep failing to start, so forgehand [stopped itself](docs/operations.md#failure-breaker). Fix the cause after `last:`. |
 
 ## Upgrade
@@ -137,7 +130,7 @@ fh systemctl --user daemon-reload
 fh systemctl --user restart --no-block forgehand
 ```
 
-The old process finishes its running jobs before the new one starts. To upgrade [without waiting for them](docs/operations.md#upgrade-without-waiting-for-jobs), set up a fixed SSH key first. The plugin has its own releases: repeat its install command, then restart. The runner in the guest image never updates itself, so [update the image](docs/operations.md#update-the-guest-image) regularly.
+The old process finishes its running jobs before the new one starts. To upgrade [without waiting for them](docs/operations.md#upgrade-without-waiting-for-jobs), set up a fixed SSH key first. The plugin has its own releases: repeat its install command and the `chmod`, then restart. The runner in the guest image never updates itself, so [update the image](docs/operations.md#update-the-guest-image) regularly.
 
 ## Reference
 

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 316" width="640" height="505.6" role="img" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" aria-label="forgehand, a daemon on your host, asks GitHub for jobs over outbound connections only, creates a fresh VM for each job and deletes it when the job ends.">
+  <defs>
+    <marker id="how-a-job-runs-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 Z" fill="#404040"/></marker>
+    <marker id="how-a-job-runs-arrow-moss" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 Z" fill="#4a6741"/></marker>
+  </defs>
+  <g font-family="IBM Plex Sans, Helvetica, Arial, sans-serif">
+    <rect x="0.5" y="0.5" width="399" height="315" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <!-- zones -->
+    <rect x="16" y="112" width="368" height="188" rx="8" fill="#f4f4f4" stroke="#e0e0e0" stroke-dasharray="4 4"/>
+    <rect x="28" y="106" width="60" height="12" fill="#ffffff"/>
+    <text x="58" y="115" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">YOUR SIDE</text>
+    <!-- arrows, under every label and node -->
+    <path d="M148,132 V60" fill="none" stroke="#4a6741" stroke-width="1.5" marker-end="url(#how-a-job-runs-arrow-moss)"/>
+    <path d="M324,232 V60" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#how-a-job-runs-arrow)"/>
+    <path d="M104,184 V232" fill="none" stroke="#404040" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#how-a-job-runs-arrow)"/>
+    <path d="M232,184 V232" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#how-a-job-runs-arrow)"/>
+    <!-- labels, each on its own ground -->
+    <rect x="156" y="78" width="72" height="24" fill="#ffffff"/>
+    <text x="156" y="87" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">asks for jobs,</text>
+    <text x="156" y="99" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">outbound only</text>
+    <rect x="244" y="78" width="72" height="24" fill="#ffffff"/>
+    <text x="316" y="87" text-anchor="end" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">takes the job,</text>
+    <text x="316" y="99" text-anchor="end" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">reports back</text>
+    <rect x="112" y="200" width="36" height="12" fill="#f4f4f4"/>
+    <text x="112" y="209" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">deletes</text>
+    <rect x="240" y="200" width="36" height="12" fill="#f4f4f4"/>
+    <text x="240" y="209" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">creates</text>
+    <!-- nodes -->
+    <rect x="16" y="16" width="368" height="44" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <text x="200" y="35" text-anchor="middle" font-weight="600" font-size="12" fill="#404040">GitHub</text>
+    <text x="200" y="49" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#707070">jobs waiting in your repository</text>
+    <rect x="32" y="132" width="232" height="52" rx="6" fill="#4a6741"/>
+    <text x="148" y="148" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#ffffff">DAEMON ON YOUR HOST</text>
+    <text x="148" y="163" text-anchor="middle" font-weight="600" font-size="12" fill="#ffffff">forgehand</text>
+    <text x="148" y="176" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#ffffff">one VM for each job</text>
+    <rect x="32" y="232" width="148" height="52" rx="6" fill="#f4f4f4" stroke="#707070" stroke-dasharray="4 3"/>
+    <text x="106" y="248" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">JOB 1, FINISHED</text>
+    <text x="106" y="263" text-anchor="middle" font-weight="600" font-size="12" fill="#707070">its VM</text>
+    <text x="106" y="276" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#707070">deleted after the job</text>
+    <rect x="204" y="232" width="164" height="52" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <text x="286" y="248" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">JOB 2, RUNNING</text>
+    <text x="286" y="263" text-anchor="middle" font-weight="600" font-size="12" fill="#0a0a0a">a fresh VM</text>
+    <text x="286" y="276" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#404040">used for this job only</text>
+  </g>
+</svg>

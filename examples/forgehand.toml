@@ -38,7 +38,7 @@ dir = "/opt/actions-runner"
 plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # required: the most VMs this scale set may hold at once. It counts this scale
 # set only: values add up across scale sets and gitlab-runner, and nothing caps
-# the host. For a host-wide cap, see the plugin's admit_command and resource_partition.
+# the host. For a host-wide cap, see the plugin's admit_command and memory_budget_mib.
 max_instances = 4
 # Readiness gate. Run in the guest over SSH once it connects (the connection
 # retries until connector_config.timeout); a VM takes a job only after it exits 0.

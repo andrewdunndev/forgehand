@@ -46,7 +46,7 @@ The plugin runs as the service user, so install only plugins that you trust. If 
 | Key | Default | Meaning |
 |---|---|---|
 | `autoscaler.policy.idle_count` | `0` | VMs kept ready before any job asks |
-| `autoscaler.policy.idle_time` | `0s` | how long a surplus idle VM is kept |
+| `autoscaler.policy.idle_time` | `0s` | how long a surplus idle VM is kept; 5m if there is no policy table |
 | `autoscaler.policy.periods` | always | cron expressions for when this policy applies; the last policy that matches wins |
 | `autoscaler.policy.timezone` | the host's | time zone of `periods` |
 | `autoscaler.policy.scale_factor` | `0` | idle VMs to keep as a multiple of the VMs in use |

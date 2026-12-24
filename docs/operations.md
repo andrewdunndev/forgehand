@@ -12,29 +12,18 @@ fh() { sudo -u forgehand XDG_RUNTIME_DIR=/run/user/$(id -u forgehand) "$@"; }
 
 ## The life of a VM
 
-```mermaid
-flowchart LR
-  W["waiting for a VM"] --> S["runner starting"]
-  S --> L["listening"]
-  L --> J["running a job"]
-  W -->|"instance_acquire_timeout"| D["VM deleted"]
-  S -->|"listen_timeout"| D
-  L -->|"idle_timeout"| D
-  J -->|"job ends"| D
-```
-
-Each wait has its own timeout, and every path ends with the VM deleted.
+![forgehand waits for a VM, then for its runner, then for a job; each wait has a timeout key, and of the three timeouts only the runner's counts toward the five failures in a row that stop forgehand.](../diagrams/waits.svg)
 
 ### Failure breaker
 
-It counts as a failure when the plugin returns an error for a VM, or when a runner cannot be started, exits before it has a job, or misses `listen_timeout`. Five in a row in one scale set trip the breaker, and a finished job resets the count. The whole daemon then takes no more jobs, lets running jobs finish and exits with code 1. The example unit starts it again, but gives up after five exits in ten minutes. Once the cause is fixed:
+A runner that cannot be started counts as a failure too, and so does one that exits while idle. The breaker counts each scale set on its own. When the breaker trips, the whole daemon takes no more jobs, lets running jobs finish and exits with code 1. The example unit starts it again, but gives up after five exits in ten minutes. Once the cause is fixed:
 
 ```bash
 fh systemctl --user reset-failed forgehand
 fh systemctl --user start forgehand
 ```
 
-Two problems never trip the breaker, because waiting may solve them: no VM within `instance_acquire_timeout`, and a VM that gets no network address. The service then stays active while jobs wait, so watch the [metrics](#metrics).
+A VM that never becomes ready is not counted either, whether the plugin cannot create it, it gets no network address or `instance_ready_command` fails. The service then stays active while jobs wait, so watch the [metrics](#metrics).
 
 Before a VM is handed to a job, its plugin checks its health. An idle VM that fails `failure_threshold` checks in a row is replaced.
 
@@ -95,7 +84,7 @@ fh systemctl --user start forgehand
 
 ## Update the guest image
 
-GitHub retires old runner versions, and then every job fails with `update actions/runner in the guest image`. Rebuild the image before that, on a schedule that suits you.
+GitHub retires old runner versions, and then every job fails with `runner retired`. Rebuild the image before that, on a schedule that suits you.
 
 1. Follow [the recipe](configuration.md#build-a-guest-image) again, in a new directory, up to the pool commands.
 2. Copy the result under a new name. Never overwrite an image while VMs run from it.
