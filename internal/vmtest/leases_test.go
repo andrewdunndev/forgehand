@@ -77,19 +77,18 @@ func TestReapLate(t *testing.T) {
 	qemu := d.qemus([]string{vm})
 	r := newReaper(t)
 
-	r.crash(d)
-	l := d.leaseOf(vm)
+	l := r.crash(d, vm)
+	r.gone(vm, l.Expires)
 	if got := g.runner(); got != "listeners=1 exit=none" {
 		t.Fatalf("after the daemon's death the job's runner in the guest is %q, want it running", got)
 	}
-	r.run()
 
 	d.github.finish(j)
 	await(t, "the runner in the guest to end its job with code 0", limit, time.Second, func() bool { return g.runner() == "listeners=0 exit=0" })
 	if left := l.Expires - uptime(t); left <= 0 {
 		t.Fatalf("the lease ran out %d s before the job ended, so this proves nothing", -left)
 	}
-	r.run()
+	r.gone(vm, l.Expires)
 	if now := d.qemus([]string{vm}); !slices.Equal(now, qemu) {
 		t.Fatalf("the QEMU process of %s was %v and is %v", vm, qemu, now)
 	}
@@ -161,13 +160,12 @@ idle_count = 0
 	}
 	r := newReaper(t)
 
-	r.crash(d)
-	l := d.leaseOf(vm)
+	l := r.crash(d, vm)
+	r.gone(vm, l.Expires)
 	d.qemus([]string{vm})
 	if got, want := d.volumes(), []string{vm, vm + ".nvram"}; !slices.Equal(got, want) {
 		t.Fatalf("after gitlab-runner's death the volumes are %v, want %v", got, want)
 	}
-	r.run()
 
 	r.reaps(d, vm, l)
 }
@@ -196,7 +194,6 @@ func TestPluginCut(t *testing.T) {
 			t.Fatalf("job %d waits for a VM that libvirt cannot create, but the daemon no longer reports it", next.id)
 		}
 		before := uptime(t)
-		r.run()
 		r.gone(vm, never)
 		return before-reapMargin > l.Expires
 	})
@@ -217,8 +214,7 @@ func TestPluginCut(t *testing.T) {
 	}
 
 	// The daemon's life is all that kept the VM.
-	r.crash(d)
-	r.reaps(d, vm, l)
+	r.reaps(d, vm, r.crash(d, vm))
 }
 
 // TestIdleGuard kills the daemon while its runner still waits for a job. The
@@ -417,10 +413,9 @@ func newReaper(t *testing.T) *reaper {
 	return &reaper{t: t, uri: newRelay(t).uri}
 }
 
+// run runs the reaper once. The caller holds reapRuns.
 func (r *reaper) run() {
 	r.t.Helper()
-	reapRuns.Lock()
-	defer reapRuns.Unlock()
 	const nobody = 65534
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
@@ -441,22 +436,25 @@ func (r *reaper) run() {
 	}
 }
 
-// crash kills the daemon between two reaper runs. Only those after it are
-// judged by the lease.
-func (r *reaper) crash(d *daemon) {
+// crash kills the daemon between two reaper runs, and returns the lease that it
+// left on the VM. Only the runs after it are judged by that lease.
+func (r *reaper) crash(d *daemon, vm string) lease {
 	r.t.Helper()
 	reapRuns.Lock()
 	defer reapRuns.Unlock()
 	d.crash()
 	r.from = len(reapRuns.all)
+	return d.leaseOf(vm)
 }
 
-// gone reports whether a reaper has removed the VM, and fails the test if that
-// was wrong of it. While the VM's daemon lives, expires is never.
+// gone runs the reaper and reports whether the VM was removed by this run or an
+// earlier one. It fails the test if that was wrong. While the VM's daemon lives,
+// expires is never.
 func (r *reaper) gone(vm string, expires int64) bool {
 	r.t.Helper()
 	reapRuns.Lock()
 	defer reapRuns.Unlock()
+	r.run()
 	gone, err := judge(reapRuns.all[r.from:], vm, expires)
 	if err != nil {
 		r.t.Fatal(err)
@@ -469,7 +467,6 @@ func (r *reaper) gone(vm string, expires int64) bool {
 func (r *reaper) reaps(d *daemon, vm string, l lease) {
 	r.t.Helper()
 	await(r.t, "the reaper to remove "+vm, leaseLimit, 5*time.Second, func() bool {
-		r.run()
 		return r.gone(vm, l.Expires)
 	})
 	d.empty()
@@ -490,8 +487,10 @@ func judge(runs []reapRun, vm string, expires int64) (gone bool, err error) {
 		seen = true
 		stayed := slices.Contains(run.after, vm)
 		switch {
+		case !stayed && expires == never:
+			return false, fmt.Errorf("the reaper removed %s, but its daemon lives:\n%s", vm, run.out)
 		case !stayed && run.end-reapMargin < expires:
-			return false, fmt.Errorf("the reaper removed %s at %d s of uptime, but its daemon lives or its lease lasts until %d s:\n%s", vm, run.end, expires, run.out)
+			return false, fmt.Errorf("the reaper removed %s at %d s of uptime, but its lease lasts until %d s:\n%s", vm, run.end, expires, run.out)
 		case stayed && run.start-reapMargin >= expires:
 			return false, fmt.Errorf("the reaper left %s at %d s of uptime, although its lease ended at %d s:\n%s", vm, run.start, expires, run.out)
 		case !stayed:
