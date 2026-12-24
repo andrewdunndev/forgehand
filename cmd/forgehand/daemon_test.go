@@ -512,7 +512,9 @@ func TestSIGQUITWhileALaterScaleSetStartsWaitsForRunningJobs(t *testing.T) {
 		a.hooks.RunningJob()
 
 		r.sigs <- syscall.SIGQUIT
-		if err, ok := r.result(stillRunning); ok {
+		// Both waits together end before shutdown_timeout, whose fallback would
+		// hide a lookup that the signal did not cancel.
+		if err, ok := r.result(time.Second); ok {
 			t.Fatalf("run returned (%v) while a job was running", err)
 		}
 
