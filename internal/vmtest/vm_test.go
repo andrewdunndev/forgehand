@@ -4,6 +4,7 @@ package vmtest
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +30,9 @@ const (
 	// vmLimit bounds a wait that includes booting a VM.
 	vmLimit = 3 * time.Minute
 	limit   = time.Minute
+	// callLimit bounds one question to libvirt or the daemon, so that a wait
+	// on one that hangs still ends and says what it waited for.
+	callLimit = 20 * time.Second
 )
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
@@ -69,8 +73,6 @@ func TestLibvirtRestart(t *testing.T) {
 	if after := d.qemus(before); !slices.Equal(after, vms) {
 		t.Fatalf("the QEMU processes of %v were %v and are %v after the restart", before, vms, after)
 	}
-	d.finish(first)
-	d.gone(busy)
 
 	// One of these takes the idle VM, so the other needs a new one.
 	next := []*job{d.github.queue(), d.github.queue()}
@@ -83,6 +85,14 @@ func TestLibvirtRestart(t *testing.T) {
 	if created != 1 {
 		t.Errorf("%d of 2 jobs ran on a VM created after the restart, want 1", created)
 	}
+
+	// By now the daemon has listed and created VMs through the restarted
+	// libvirt, and must have left the busy one alone.
+	if after := d.qemus([]string{busy})[0]; after != vms[slices.Index(before, busy)] {
+		t.Fatalf("the QEMU process of %s is %d, no longer one of %v", busy, after, vms)
+	}
+	d.finish(first)
+	d.gone(busy)
 	for _, j := range next {
 		d.finish(j)
 	}
@@ -239,7 +249,8 @@ func freeAddress(t *testing.T) string {
 }
 
 func (d *daemon) metrics() string {
-	resp, err := http.Get("http://" + d.address + "/metrics")
+	client := http.Client{Timeout: callLimit}
+	resp, err := client.Get("http://" + d.address + "/metrics")
 	if err != nil {
 		return ""
 	}
@@ -264,7 +275,9 @@ func (d *daemon) volumes() []string {
 func (d *daemon) virsh(args ...string) []string {
 	d.t.Helper()
 	var stderr bytes.Buffer
-	cmd := exec.Command("virsh", append([]string{"--connect", "qemu:///system"}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "virsh", append([]string{"--connect", "qemu:///system"}, args...)...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
