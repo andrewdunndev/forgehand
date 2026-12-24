@@ -186,6 +186,12 @@ func TestParseRejects(t *testing.T) {
 		{"name backslash", func(s string) string { return strings.Replace(s, `name = "example"`, `name = "a\\b"`, 1) }, "one path segment"},
 		{"name newline", func(s string) string { return strings.Replace(s, `name = "example"`, `name = "a\nb"`, 1) }, "one path segment"},
 		{"name empty", func(s string) string { return strings.Replace(s, `name = "example"`, `name = ""`, 1) }, "name is required"},
+		{"policy period", func(s string) string {
+			return strings.Replace(s, "idle_count = 0", "idle_count = 0\n  periods = [\"every day\"]", 1)
+		}, `scalesets[0] "example": autoscaler.policy[0]: `},
+		{"policy timezone", func(s string) string {
+			return s + "  [[scalesets.autoscaler.policy]]\n  timezone = \"Nowhere/Land\"\n"
+		}, `scalesets[0] "example": autoscaler.policy[1]: `},
 		{"duplicate name", func(s string) string { return s + valid[strings.Index(valid, "[[scalesets]]"):] }, "duplicate scale set name"},
 	}
 	for _, tt := range tests {

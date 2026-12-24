@@ -9,9 +9,13 @@ import (
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 )
 
-// admissionRefused is what the plugin's Increase error says when its
-// admit_command refuses a guest. Only the message crosses the plugin boundary.
-const admissionRefused = "admission refused"
+// What the plugin's Increase error says when its admit_command or a memory
+// limit refuses a guest, and when it repeats that refusal while it holds
+// creates, without a new check. Only the message crosses the plugin boundary.
+const (
+	admissionRefused = "admission refused"
+	createsHeld      = "creates held for"
+)
 
 // observed counts what the plugin and the readiness gate report while a guest
 // is prepared. Its methods tolerate a nil receiver, for a daemon with no
@@ -61,7 +65,7 @@ func (o *observed) prepareFailed(stage string) {
 }
 
 func (o *observed) refused(err error) {
-	if o != nil && strings.Contains(err.Error(), admissionRefused) {
+	if o != nil && strings.Contains(err.Error(), admissionRefused) && !strings.Contains(err.Error(), createsHeld) {
 		o.refusals.Inc()
 	}
 }

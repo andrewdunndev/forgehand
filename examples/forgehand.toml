@@ -33,8 +33,9 @@ private_key_path = "/var/srv/forgehand/.config/forgehand/app.pem"
 dir = "/opt/actions-runner"
 
 [scalesets.autoscaler]
-# required: a fleeting plugin, as a binary path, a name on PATH or an OCI reference.
-plugin = "fleeting-plugin-libvirt"
+# required: a fleeting plugin, as the OCI reference that fleeting-artifact
+# installed or a binary path. A bare name works only for a binary on PATH.
+plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # required: the most VMs this scale set may hold at once. It counts this scale
 # set only: values add up across scale sets and gitlab-runner, and nothing caps
 # the host. For a host-wide cap, see the plugin's admit_command and resource_partition.
@@ -83,7 +84,7 @@ idle_count = 0
 # (github_app, runner and connector_config as above)
 #
 # [scalesets.autoscaler]
-# plugin = "fleeting-plugin-libvirt"
+# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # max_instances = 2
 #
 # [scalesets.autoscaler.plugin_config]
@@ -100,7 +101,7 @@ idle_count = 0
 # (github_app, runner and connector_config as above)
 #
 # [scalesets.autoscaler]
-# plugin = "fleeting-plugin-libvirt"
+# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # # at most the number of addresses in pci_devices
 # # each pci_devices scale set needs its own pool, disjoint from every other scale set's;
 # # overlap makes max_instances overstate capacity

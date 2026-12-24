@@ -135,6 +135,7 @@ func TestAdmissionRefusalsAreCounted(t *testing.T) {
 	}
 	for _, e := range []error{
 		errors.New("rpc error: admission refused for vm1: admit_command: no room"),
+		errors.New("rpc error: creates held for 12s after a refusal: admission refused for vm1: admit_command: no room"),
 		errors.New("lock timed out"),
 	} {
 		_, _ = observedGroup{InstanceGroup: increaseGroup{err: e}, o: obs}.Increase(context.Background(), 1)

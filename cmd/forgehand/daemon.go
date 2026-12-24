@@ -675,7 +675,7 @@ func (d *daemon) checkOne(ctx context.Context, cfg config.ScaleSet, out io.Write
 	}
 	set, err := github.LookupScaleSet(ctx, api, cfg.Name, cfg.Labels)
 	switch {
-	case errors.Is(err, github.ErrLabelDrift):
+	case errors.Is(err, github.ErrLabelDrift), errors.Is(err, github.ErrUpdateEnabled):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: check client_id, installation_id and the private key, and that the App is installed on %s with Administration read and write", err, cfg.URL)

@@ -69,17 +69,25 @@ Release binaries for linux amd64 and arm64 are on the
 [releases page](https://gitlab.com/dunn.dev/forgehand/-/releases).
 
 Or build from source with `mise install && just build`, which writes
-`bin/forgehand`. Install a plugin with `fleeting-artifact install <ref>` and `FLEETING_PLUGIN_PATH`
-set to the directory the unit sets (the plugin's README has its install line),
-or set `plugin` to a binary path.
+`bin/forgehand`.
 
-A service user other than the plugin's installer needs `go+rX` on the plugin directory, since a restrictive umask leaves it `0700`. On an SELinux host a directory made by hand for the binary starts as `usr_t`; `restorecon -RF` on it gives `bin_t`.
+Install the plugin with
+[fleeting-artifact](https://gitlab.com/gitlab-org/fleeting/fleeting-artifact) into the
+directory that the example unit sets, or set `plugin` to a binary path:
+
+```
+sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins fleeting-artifact install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3
+sudo chmod -R go+rX /usr/local/lib/fleeting
+```
+
+fleeting-artifact leaves the plugin readable only by the user that installed it, hence the `chmod`. `plugin` in the config must be the same reference. On an SELinux host a directory made by hand for the binary starts as `usr_t`; `restorecon -RF` on it gives `bin_t`.
 
 ## Quickstart
 
 ```
 curl -O https://gitlab.com/dunn.dev/forgehand/-/raw/main/examples/forgehand.toml
 $EDITOR forgehand.toml
+export FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins
 forgehand check -c forgehand.toml
 forgehand run -c forgehand.toml
 ```
@@ -93,7 +101,7 @@ sudo loginctl enable-linger forgehand
 sudo -u forgehand mkdir -p ~forgehand/.config/forgehand ~forgehand/.config/systemd/user
 sudo install -o forgehand -m 0600 forgehand.toml app.pem ~forgehand/.config/forgehand/
 sudo install -o forgehand -m 0644 forgehand.service ~forgehand/.config/systemd/user/
-sudo -u forgehand /usr/local/bin/forgehand check -c ~forgehand/.config/forgehand/forgehand.toml
+sudo -u forgehand FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins /usr/local/bin/forgehand check -c ~forgehand/.config/forgehand/forgehand.toml
 sudo -u forgehand XDG_RUNTIME_DIR=/run/user/$(id -u forgehand) systemctl --user enable --now forgehand
 ```
 
@@ -187,14 +195,16 @@ are acquired, idle runners are removed, running jobs finish, and the daemon exit
 drain does not cut it short. In the example unit `TimeoutStopSec` bounds the
 drain. To end it early, send SIGTERM
 (`systemctl --user kill --kill-whom=main -s SIGTERM forgehand`); that stops
-running jobs. When every one of the failed slots reported no network address,
-forgehand also logs a warning to check the network (DHCP or lease) and the guest
-image (`qemu-guest-agent`).
+running jobs.
 
 A slot that gets no VM within `instance_acquire_timeout` is logged and counted in
 the metrics, but not toward the breaker: a full host is waited out. So a provider
 that never produces a VM does not trip it, and the unit stays active. The alert
 in [Metrics](#metrics) catches it.
+
+A guest that gets no network address is never handed to a slot, so it does not
+count toward the breaker either. `forgehand_prepare_failures_total{stage="connect_info"}`
+counts it, and the log line `connection preparation failed` has the plugin's error.
 
 ## Restart
 
@@ -255,7 +265,7 @@ forgehand adds these, each with a `scaleset` label:
 - `forgehand_started_jobs_total` counts jobs a runner started. A job adopted after a restart is not counted again.
 - `forgehand_last_poll_timestamp_seconds` is when GitHub last answered a poll. An idle scale set polls about once a minute, so an old time means it serves nothing. It is 0 until the first answer.
 - `forgehand_prepare_failures_total{stage}` counts guests that failed to prepare (`connect_info` or `ready_command`), and `forgehand_prepare_consecutive_failures` is the run since the last that succeeded.
-- `forgehand_admission_refusals_total` counts guest creations the plugin's admission check refused.
+- `forgehand_admission_refusals_total` counts guest creations the plugin's admission check refused. Creates that the plugin only holds after a refusal do not count, nor does a refusal after other guests of the same request were created, which the plugin does not report.
 - `forgehand_slot_failures_total{reason}` counts slots that failed: `acquire_timeout`, `acquire`, `runner_start`, `runner_exit` or `listen_timeout`.
 
 [examples/alerts.yml](examples/alerts.yml) holds two Prometheus alert rules, one for forgehand and one for

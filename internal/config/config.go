@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"gitlab.com/gitlab-org/fleeting/taskscaler/cron"
 )
 
 const (
@@ -288,6 +289,27 @@ func (s *ScaleSet) validate(at string, fail func(string, ...any)) {
 	if a.ConnectorConfig.UseStaticCredentials && a.ConnectorConfig.Username == "" {
 		fail("%s: connector_config.use_static_credentials needs connector_config.username, the guest account the key logs in as", at)
 	}
+	for i, p := range a.Policy {
+		if err := p.validate(); err != nil {
+			fail("%s: autoscaler.policy[%d]: %w", at, i, err)
+		}
+	}
+}
+
+// validate finds the schedule errors taskscaler would report only once it
+// runs, when ending it again waits for the jobs of restored instances and then
+// deletes those instances.
+func (p Policy) validate() error {
+	periods := p.Periods
+	if len(periods) == 0 {
+		periods = []string{"* * * * *"}
+	}
+	for _, period := range periods {
+		if _, err := cron.Parse(period, p.Timezone); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // repositoryURL reports whether raw is https://github.com/<owner>/<repo>:

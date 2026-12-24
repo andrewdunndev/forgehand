@@ -1138,18 +1138,18 @@ func TestOnlyTERMAndINTAreForcefulDuringADrainOrHandoff(t *testing.T) {
 				r.boot("vm-a")
 
 				r.sigs <- c.first
-				for i, sig := range c.others {
+				for _, sig := range c.others {
 					r.sigs <- sig
 					want := "in progress; ignoring " + sigName(sig)
 					r.wait("the ignored signal logged", func() bool {
 						return strings.Count(r.out.String(), want) > 0
 					})
-					if err, ok := r.result(stillRunning); ok {
-						t.Fatalf("signal %d: run returned (%v) after an ignored %v", i, err, sig)
-					}
-					if r.fl.IsShutdown() {
-						t.Fatalf("fleet shut down by %v", sig)
-					}
+				}
+				if err, ok := r.result(stillRunning); ok {
+					t.Fatalf("run returned (%v) after ignored signals", err)
+				}
+				if r.fl.IsShutdown() {
+					t.Fatal("fleet shut down by an ignored signal")
 				}
 				r.sigs <- syscall.SIGTERM
 				if _, ok := r.result(5 * time.Second); !ok {
