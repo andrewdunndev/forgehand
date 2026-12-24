@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -295,8 +296,14 @@ func (g *standIn) service() http.Handler {
 		}
 		reply(w, http.StatusOK, scaleset.RunnerReferenceList{Count: len(found), RunnerReferences: found})
 	})
-	// GitHub refuses to remove a runner that has a job. This does not.
 	locked("DELETE "+runners+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if slices.ContainsFunc(g.jobs, func(j *job) bool {
+			i := g.registered(j.runner)
+			return i >= 0 && !j.done && strconv.Itoa(g.runners[i].ID) == r.PathValue("id")
+		}) {
+			reply(w, http.StatusBadRequest, map[string]any{"typeName": "JobStillRunningException", "message": "the runner has a job"})
+			return
+		}
 		g.runners = slices.DeleteFunc(g.runners, func(ref scaleset.RunnerReference) bool { return strconv.Itoa(ref.ID) == r.PathValue("id") })
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -538,6 +545,9 @@ func TestStandIn(t *testing.T) {
 	}
 	if g.done(j) {
 		t.Error("the job ended before it was told to")
+	}
+	if err := api.RemoveRunner(ctx, int64(jit.Runner.ID)); !errors.Is(err, scaleset.JobStillRunningError) {
+		t.Errorf("removing the runner under its job gave %v, want %v", err, scaleset.JobStillRunningError)
 	}
 	g.finish(j)
 	if err := listener.Wait(); err != nil {

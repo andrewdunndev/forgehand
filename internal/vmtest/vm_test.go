@@ -119,10 +119,12 @@ type daemon struct {
 
 // extra is configuration that only some tests need.
 type extra struct {
-	runner string // more keys of the runner table
-	plugin string // more keys of plugin_config
-	ready  string // more commands for a VM that has booted
-	script string // in place of runnerScript
+	runner    string // more keys of the runner table
+	plugin    string // more keys of plugin_config
+	connector string // more keys of connector_config
+	ready     string // more commands for a VM that has booted
+	script    string // in place of runnerScript
+	volume    string // in place of the suite's base volume
 }
 
 // suite returns the plugin and the base volume to test with.
@@ -147,6 +149,9 @@ func startDaemon(t *testing.T, prefix string, maxInstances, idle int, more extra
 
 	if more.script == "" {
 		more.script = runnerScript
+	}
+	if more.volume != "" {
+		volume = more.volume
 	}
 	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + more.script + "EOF\n" + more.ready
 	conf := filepath.Join(dir, "forgehand.toml")
@@ -177,14 +182,15 @@ memory_mib = %d
 %s
 [scalesets.autoscaler.connector_config]
 username = "root"
+%s
 [[scalesets.autoscaler.policy]]
 idle_count = %d
-`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, memoryMiB, more.plugin, idle), 0o600); err != nil {
+`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, memoryMiB, more.plugin, more.connector, idle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	cmd := exec.Command(bin, "run", "-c", conf)
-	cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
+	cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca, "STATE_DIRECTORY="+filepath.Join(dir, "state"))
 	d.start(cmd)
 	return d
 }
@@ -197,7 +203,8 @@ func (d *daemon) start(cmd *exec.Cmd) {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	d.cmd, d.exited = cmd, make(chan struct{})
+	exited := make(chan struct{})
+	d.cmd, d.exited = cmd, exited
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -205,13 +212,14 @@ func (d *daemon) start(cmd *exec.Cmd) {
 	}
 	go func() {
 		_ = cmd.Wait()
-		close(d.exited)
+		close(exited)
 	}()
 	d.t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-d.exited
+		<-exited
 		if d.t.Failed() {
-			lines := strings.SplitAfter(d.logged(), "\n")
+			out, _ := os.ReadFile(log.Name())
+			lines := strings.SplitAfter(string(out), "\n")
 			d.t.Logf("the end of the log of %s:\n%s", filepath.Base(cmd.Path), strings.Join(lines[max(0, len(lines)-40):], ""))
 		}
 	})
@@ -234,6 +242,12 @@ func (d *daemon) terminate() {
 // ends waits until the daemon exits after what, with code and without VMs.
 func (d *daemon) ends(what string, code int) {
 	d.t.Helper()
+	d.exits(what, code)
+	d.empty()
+}
+
+func (d *daemon) exits(what string, code int) {
+	d.t.Helper()
 	select {
 	case <-d.exited:
 	case <-time.After(limit):
@@ -242,7 +256,6 @@ func (d *daemon) ends(what string, code int) {
 	if got := d.cmd.ProcessState.ExitCode(); got != code {
 		d.t.Errorf("forgehand exited with code %d after %s, want %d", got, what, code)
 	}
-	d.empty()
 }
 
 // wait polls until ok, and fails the test when that takes longer than limit or
@@ -285,11 +298,17 @@ func (d *daemon) finish(j *job) {
 	d.t.Helper()
 	// Told that a job ended before it saw the job run, forgehand keeps the VM
 	// for two more minutes.
+	d.sees(j)
+	d.github.finish(j)
+	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
+}
+
+// sees waits until the daemon knows that j runs, as every job before it did.
+func (d *daemon) sees(j *job) {
+	d.t.Helper()
 	d.wait(fmt.Sprintf("forgehand to see job %d run", j.id), limit, func() bool {
 		return strings.Contains(d.metrics(), fmt.Sprintf("forgehand_started_jobs_total{scaleset=\"vmtest\"} %d\n", d.github.started()))
 	})
-	d.github.finish(j)
-	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
 }
 
 func (d *daemon) gone(vm string) {
