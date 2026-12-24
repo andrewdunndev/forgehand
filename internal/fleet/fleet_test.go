@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -40,12 +41,17 @@ func newFleet(t *testing.T, group provider.InstanceGroup, opts Options) Fleet {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		f.Shutdown(ctx)
+		loopsEnd()
 	})
 	return f
 }
+
+// loopsEnd outlasts the sleeps between which taskscaler's loops look for a
+// shutdown, so that they have ended when the bubble does.
+func loopsEnd() { time.Sleep(2 * time.Second) }
 
 func acquire(t *testing.T, f Fleet, key string) Instance {
 	t.Helper()
@@ -55,6 +61,8 @@ func acquire(t *testing.T, f Fleet, key string) Instance {
 	if err != nil {
 		t.Fatalf("acquire %s: %v", key, err)
 	}
+	// Taskscaler checks a held instance's heartbeat until it is released.
+	t.Cleanup(func() { f.Release(key) })
 	return inst
 }
 
@@ -78,129 +86,142 @@ func states(g *dummy.InstanceGroup) map[string]provider.State {
 }
 
 func TestInstancesAreSingleUse(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	f := newFleet(t, group, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		f := newFleet(t, group, Options{})
 
-	a := acquire(t, f, "a")
-	b := acquire(t, f, "b")
-	if a.InstanceID() == b.InstanceID() {
-		t.Fatalf("capacity per instance is not 1: both acquisitions hold %s", a.InstanceID())
-	}
+		a := acquire(t, f, "a")
+		b := acquire(t, f, "b")
+		if a.InstanceID() == b.InstanceID() {
+			t.Fatalf("capacity per instance is not 1: both acquisitions hold %s", a.InstanceID())
+		}
 
-	f.Release("a")
-	eventually(t, "released instance deleted", func() bool {
-		s := states(group)[a.InstanceID()]
-		return s == provider.StateDeleting || s == provider.StateDeleted
+		f.Release("a")
+		eventually(t, "released instance deleted", func() bool {
+			s := states(group)[a.InstanceID()]
+			return s == provider.StateDeleting || s == provider.StateDeleted
+		})
+		if s := states(group)[b.InstanceID()]; s != provider.StateRunning {
+			t.Errorf("unreleased instance state = %v", s)
+		}
 	})
-	if s := states(group)[b.InstanceID()]; s != provider.StateRunning {
-		t.Errorf("unreleased instance state = %v", s)
-	}
 }
 
 func TestShutdownDeletesIdleInstances(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	cfg := testConfig()
-	cfg.Policy = []config.Policy{{Periods: []string{"* * * * *"}, IdleCount: 2}}
-	f, err := New(group, cfg, Options{}, taskscaler.WithAcquireDelay(5*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "two idle instances", func() bool {
-		n := 0
-		for _, st := range states(group) {
-			if st == provider.StateRunning {
-				n++
-			}
-		}
-		return n == 2
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	f.Shutdown(ctx)
-	for id, st := range states(group) {
-		if st != provider.StateDeleted {
-			t.Errorf("instance %s is %s after Shutdown", id, st)
-		}
-	}
-}
-
-func TestCapacityPerInstanceIsOne(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	newFleet(t, &dummy.InstanceGroup{MaxSize: 4}, Options{Name: "set", Metrics: reg})
-
-	gauge := func() (float64, bool) {
-		families, err := reg.Gather()
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		cfg := testConfig()
+		cfg.Policy = []config.Policy{{Periods: []string{"* * * * *"}, IdleCount: 2}}
+		f, err := New(group, cfg, Options{}, taskscaler.WithAcquireDelay(5*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range families {
-			if strings.HasSuffix(f.GetName(), "max_tasks_per_instance") && len(f.GetMetric()) == 1 {
-				return f.GetMetric()[0].GetGauge().GetValue(), true
+		eventually(t, "two idle instances", func() bool {
+			n := 0
+			for _, st := range states(group) {
+				if st == provider.StateRunning {
+					n++
+				}
+			}
+			return n == 2
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		f.Shutdown(ctx)
+		defer loopsEnd()
+		for id, st := range states(group) {
+			if st != provider.StateDeleted {
+				t.Errorf("instance %s is %s after Shutdown", id, st)
 			}
 		}
-		return 0, false
-	}
-	eventually(t, "the capacity gauge", func() bool { _, ok := gauge(); return ok })
-	if v, _ := gauge(); v != 1 {
-		t.Errorf("max_tasks_per_instance = %v, want 1", v)
-	}
+	})
+}
+
+func TestCapacityPerInstanceIsOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		newFleet(t, &dummy.InstanceGroup{MaxSize: 4}, Options{Name: "set", Metrics: reg})
+
+		gauge := func() (float64, bool) {
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range families {
+				if strings.HasSuffix(f.GetName(), "max_tasks_per_instance") && len(f.GetMetric()) == 1 {
+					return f.GetMetric()[0].GetGauge().GetValue(), true
+				}
+			}
+			return 0, false
+		}
+		eventually(t, "the capacity gauge", func() bool { _, ok := gauge(); return ok })
+		if v, _ := gauge(); v != 1 {
+			t.Errorf("max_tasks_per_instance = %v, want 1", v)
+		}
+	})
 }
 
 func TestAcquireFollowsDemand(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	f := newFleet(t, group, Options{})
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		f := newFleet(t, group, Options{})
 
-	var wg sync.WaitGroup
-	for _, k := range []string{"a", "b", "c"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			acquire(t, f, k)
-		}()
-	}
-	wg.Wait()
-	if n := len(group.List()); n != 3 {
-		t.Errorf("3 blocked acquires made %d instances", n)
-	}
+		var wg sync.WaitGroup
+		for _, k := range []string{"a", "b", "c"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				acquire(t, f, k)
+			}()
+		}
+		wg.Wait()
+		if n := len(group.List()); n != 3 {
+			t.Errorf("3 blocked acquires made %d instances", n)
+		}
+	})
 }
 
 func TestPreexistingInstanceIsRejectedAndReported(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	old := group.AddInstance(provider.StateRunning)
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		old := group.AddInstance(provider.StateRunning)
 
-	left := make(chan string, 4)
-	f := newFleet(t, group, Options{OnLeftover: func(id string) { left <- id }})
-	_ = f
+		left := make(chan string, 4)
+		f := newFleet(t, group, Options{OnLeftover: func(id string) { left <- id }})
+		_ = f
 
-	select {
-	case id := <-left:
-		if id != old {
-			t.Errorf("leftover = %s, want %s", id, old)
+		select {
+		case id := <-left:
+			if id != old {
+				t.Errorf("leftover = %s, want %s", id, old)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pre-existing instance not reported")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("pre-existing instance not reported")
-	}
-	eventually(t, "pre-existing instance deleted", func() bool {
-		s := states(group)[old]
-		return s == provider.StateDeleting || s == provider.StateDeleted
+		eventually(t, "pre-existing instance deleted", func() bool {
+			s := states(group)[old]
+			return s == provider.StateDeleting || s == provider.StateDeleted
+		})
 	})
 }
 
 func TestUnexpectedInstanceIsRejectedAndReported(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	left := make(chan string, 4)
-	newFleet(t, group, Options{OnLeftover: func(id string) { left <- id }})
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		left := make(chan string, 4)
+		newFleet(t, group, Options{OnLeftover: func(id string) { left <- id }})
 
-	stray := group.AddInstance(provider.StateRunning)
-	select {
-	case id := <-left:
-		if id != stray {
-			t.Errorf("leftover = %s, want %s", id, stray)
+		stray := group.AddInstance(provider.StateRunning)
+		select {
+		case id := <-left:
+			if id != stray {
+				t.Errorf("leftover = %s, want %s", id, stray)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("unexpected instance not reported")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("unexpected instance not reported")
-	}
+	})
 }
 
 func TestUpFunc(t *testing.T) {
@@ -217,22 +238,24 @@ func TestUpFunc(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := make(chan string, 1)
-			up := upFunc(context.Background(), config.Autoscaler{}, hclog.NewNullLogger(), func(id string) { got <- id }, nil, nil)
-			err := up(nil, tt.in)
-			if (err != nil) != tt.reject {
-				t.Fatalf("err = %v, reject = %v", err, tt.reject)
-			}
-			select {
-			case id := <-got:
-				if !tt.leftover || id != "i" {
-					t.Errorf("leftover reported for %q", id)
+			synctest.Test(t, func(t *testing.T) {
+				got := make(chan string, 1)
+				up := upFunc(context.Background(), config.Autoscaler{}, hclog.NewNullLogger(), func(id string) { got <- id }, nil, nil)
+				err := up(nil, tt.in)
+				if (err != nil) != tt.reject {
+					t.Fatalf("err = %v, reject = %v", err, tt.reject)
 				}
-			case <-time.After(100 * time.Millisecond):
-				if tt.leftover {
-					t.Error("leftover not reported")
+				select {
+				case id := <-got:
+					if !tt.leftover || id != "i" {
+						t.Errorf("leftover reported for %q", id)
+					}
+				case <-time.After(100 * time.Millisecond):
+					if tt.leftover {
+						t.Error("leftover not reported")
+					}
 				}
-			}
+			})
 		})
 	}
 }
@@ -303,36 +326,38 @@ labels = ["self-hosted", "gpu"]
 }
 
 func TestFakeGrantAndCancel(t *testing.T) {
-	f := NewFake(Options{})
-	ctx, cancel := context.WithCancel(context.Background())
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFake(Options{})
+		ctx, cancel := context.WithCancel(context.Background())
 
-	type result struct {
-		inst Instance
-		err  error
-	}
-	res := make(chan result, 2)
-	go func() { i, err := f.Acquire(context.Background(), "a"); res <- result{i, err} }()
-	go func() { i, err := f.Acquire(ctx, "b"); res <- result{i, err} }()
-	eventually(t, "two blocked acquires", func() bool { return len(f.Waiting()) == 2 })
+		type result struct {
+			inst Instance
+			err  error
+		}
+		res := make(chan result, 2)
+		go func() { i, err := f.Acquire(context.Background(), "a"); res <- result{i, err} }()
+		go func() { i, err := f.Acquire(ctx, "b"); res <- result{i, err} }()
+		eventually(t, "two blocked acquires", func() bool { return len(f.Waiting()) == 2 })
 
-	cancel()
-	r := <-res
-	if r.err == nil {
-		t.Fatal("cancelled acquire returned an instance")
-	}
-	if got := f.Waiting(); !slices.Equal(got, []string{"a"}) {
-		t.Fatalf("waiting = %v", got)
-	}
-	if !f.Grant("a", &FakeInstance{ID: "vm1"}) {
-		t.Fatal("no acquire waiting for a")
-	}
-	if r := <-res; r.err != nil || r.inst.InstanceID() != "vm1" {
-		t.Fatalf("granted acquire = %+v", r)
-	}
-	f.Release("a")
-	if got := f.Released(); !slices.Equal(got, []string{"a"}) {
-		t.Errorf("released = %v", got)
-	}
+		cancel()
+		r := <-res
+		if r.err == nil {
+			t.Fatal("cancelled acquire returned an instance")
+		}
+		if got := f.Waiting(); !slices.Equal(got, []string{"a"}) {
+			t.Fatalf("waiting = %v", got)
+		}
+		if !f.Grant("a", &FakeInstance{ID: "vm1"}) {
+			t.Fatal("no acquire waiting for a")
+		}
+		if r := <-res; r.err != nil || r.inst.InstanceID() != "vm1" {
+			t.Fatalf("granted acquire = %+v", r)
+		}
+		f.Release("a")
+		if got := f.Released(); !slices.Equal(got, []string{"a"}) {
+			t.Errorf("released = %v", got)
+		}
+	})
 }
 
 func TestSettingsKeyIsOptional(t *testing.T) {
@@ -475,40 +500,44 @@ func TestEveryAutoscalerKeyReachesTaskscaler(t *testing.T) {
 }
 
 func TestWaitDeletedReturnsOnceTheReleasedInstanceIsGone(t *testing.T) {
-	group := &dummy.InstanceGroup{MaxSize: 4}
-	f := newFleet(t, group, Options{})
-	a := acquire(t, f, "a")
-	b := acquire(t, f, "b")
+	synctest.Test(t, func(t *testing.T) {
+		group := &dummy.InstanceGroup{MaxSize: 4}
+		f := newFleet(t, group, Options{})
+		a := acquire(t, f, "a")
+		b := acquire(t, f, "b")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := f.WaitDeleted(ctx); err != nil {
-		t.Fatalf("WaitDeleted with nothing released = %v", err)
-	}
-	f.Release("a")
-	if err := f.WaitDeleted(ctx); err != nil {
-		t.Fatalf("WaitDeleted = %v", err)
-	}
-	if s := states(group)[a.InstanceID()]; s != provider.StateDeleting && s != provider.StateDeleted {
-		t.Errorf("released instance is %s after WaitDeleted", s)
-	}
-	if s := states(group)[b.InstanceID()]; s != provider.StateRunning {
-		t.Errorf("held instance is %s", s)
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := f.WaitDeleted(ctx); err != nil {
+			t.Fatalf("WaitDeleted with nothing released = %v", err)
+		}
+		f.Release("a")
+		if err := f.WaitDeleted(ctx); err != nil {
+			t.Fatalf("WaitDeleted = %v", err)
+		}
+		if s := states(group)[a.InstanceID()]; s != provider.StateDeleting && s != provider.StateDeleted {
+			t.Errorf("released instance is %s after WaitDeleted", s)
+		}
+		if s := states(group)[b.InstanceID()]; s != provider.StateRunning {
+			t.Errorf("held instance is %s", s)
+		}
+	})
 }
 
 func TestWaitDeletedEndsWithTheContextWhileADeletionIsPending(t *testing.T) {
-	d := newDeletions()
-	d.expect("x")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	if err := d.wait(ctx); err == nil {
-		t.Fatal("wait returned nil with a deletion pending")
-	}
-	d.done([]string{"x"})
-	if err := d.wait(context.Background()); err != nil {
-		t.Fatalf("wait after the deletion = %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDeletions()
+		d.expect("x")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		if err := d.wait(ctx); err == nil {
+			t.Fatal("wait returned nil with a deletion pending")
+		}
+		d.done([]string{"x"})
+		if err := d.wait(context.Background()); err != nil {
+			t.Fatalf("wait after the deletion = %v", err)
+		}
+	})
 }
 
 func TestLeftoverInstanceIsLoggedWithItsCause(t *testing.T) {

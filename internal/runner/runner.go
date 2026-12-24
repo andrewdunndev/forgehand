@@ -62,6 +62,12 @@ type Runner struct {
 	killGrace    time.Duration
 }
 
+// GuardAfter is how long after its start a runner that has started no job is
+// stopped by the guest itself.
+func GuardAfter(cfg config.Runner) time.Duration {
+	return time.Duration(cfg.ListenTimeout) + time.Duration(cfg.IdleTimeout) + guardMargin
+}
+
 func New(cfg config.Runner, useExternalAddr bool, jit JIT, scaleSetID int, log hclog.Logger) *Runner {
 	if log == nil {
 		log = hclog.NewNullLogger()
@@ -74,7 +80,7 @@ func New(cfg config.Runner, useExternalAddr bool, jit JIT, scaleSetID int, log h
 		log:          log,
 		lostWindow:   lostWindow,
 		pollInterval: pollInterval,
-		guardAfter:   time.Duration(cfg.ListenTimeout) + time.Duration(cfg.IdleTimeout) + guardMargin,
+		guardAfter:   GuardAfter(cfg),
 		killGrace:    killGrace,
 	}
 }

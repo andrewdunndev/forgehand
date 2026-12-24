@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/hashicorp/go-hclog"
@@ -22,10 +24,6 @@ import (
 func TestExecuteUsage(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "forgehand.toml")
 	if err := os.WriteFile(cfg, []byte("log_level = \"info\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bad := filepath.Join(t.TempDir(), "level.toml")
-	if err := os.WriteFile(bad, []byte("log_level = \"loud\"\nshutdown_timeout = 30\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,6 +43,52 @@ func TestExecuteUsage(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := execute(tc.args, &stdout, &stderr); code != tc.code || !strings.Contains(stderr.String(), tc.want) {
 				t.Errorf("code = %d, stderr = %q; want %d containing %q", code, stderr.String(), tc.code, tc.want)
+			}
+		})
+	}
+}
+
+// A service manager and a deploy script see only the exit code.
+func TestExecuteExitsNonZeroWhenRunOrCheckFails(t *testing.T) {
+	t.Setenv("STATE_DIRECTORY", "")
+	write := func(level string) string {
+		path := filepath.Join(t.TempDir(), "forgehand.toml")
+		if err := os.WriteFile(path, fmt.Appendf(nil, `
+log_level = %q
+[[scalesets]]
+name = "example"
+url = "https://github.com/owner/repo"
+labels = ["self-hosted"]
+[scalesets.github_app]
+client_id = "Iv1.example"
+installation_id = 1
+private_key_path = "/nonexistent/app.pem"
+[scalesets.runner]
+dir = "/opt/actions-runner"
+[scalesets.autoscaler]
+plugin = "/nonexistent/fleeting-plugin-example"
+max_instances = 1
+[scalesets.autoscaler.connector_config]
+username = "runner"
+key_path = "/nonexistent/id"
+use_static_credentials = true
+`, level), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name, command, level, want string
+	}{
+		{"run", "run", "info", "STATE_DIRECTORY is not set"},
+		{"check", "check", "info", "private_key_path"},
+		{"log level", "check", "loud", `log_level "loud"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := execute([]string{tc.command, "-c", write(tc.level)}, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("code = %d, stderr = %q; want 1 and %q", code, stderr.String(), tc.want)
 			}
 		})
 	}
@@ -187,6 +231,77 @@ func TestCheck(t *testing.T) {
 			t.Errorf("err = %v, out = %q", err, out.String())
 		}
 	})
+}
+
+func TestReapWarning(t *testing.T) {
+	minutes := func(n int) config.Duration { return config.Duration(time.Duration(n) * time.Minute) }
+	for _, tc := range []struct {
+		name         string
+		listen, idle int
+		plugin       map[string]any
+		want         []string
+	}{
+		{"shorter than the guard", 20, 6, map[string]any{"reap_after": "15m"}, []string{"reap_after is 15m", "listen_timeout 20m0s", "idle_timeout 6m0s", "31m0s", "raise reap_after"}},
+		{"as long as the guard", 20, 6, map[string]any{"reap_after": "31m"}, []string{"reap_after is 31m"}},
+		{"raised as advised", 20, 6, map[string]any{"reap_after": "6h31m"}, nil},
+		{"longer than the guard", 20, 6, map[string]any{"reap_after": "31m1s"}, nil},
+		{"no reap_after", 20, 6, map[string]any{"name_prefix": "ci-"}, nil},
+		{"empty reap_after", 20, 6, map[string]any{"reap_after": ""}, nil},
+		{"not a duration", 20, 6, map[string]any{"reap_after": 15}, nil},
+		{"no plugin_config", 20, 6, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edit := func(s *config.ScaleSet) {
+				s.Runner.ListenTimeout, s.Runner.IdleTimeout = minutes(tc.listen), minutes(tc.idle)
+				s.Autoscaler.PluginConfig = tc.plugin
+			}
+			verify := func(where, out string) {
+				t.Helper()
+				var warned []string
+				for line := range strings.Lines(out) {
+					if strings.Contains(line, "reap_after") {
+						warned = append(warned, line)
+					}
+				}
+				if tc.want == nil {
+					if len(warned) != 0 {
+						t.Errorf("%s warned %q, want nothing", where, warned)
+					}
+					return
+				}
+				if len(warned) != 2 || !strings.Contains(warned[0], "example") || !strings.Contains(warned[1], "second") {
+					t.Fatalf("%s warned %q, want one line for each scale set", where, warned)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(warned[0], want) {
+						t.Errorf("%s warned %q, want it to say %q", where, warned[0], want)
+					}
+				}
+			}
+
+			d := checkDaemon(t, github.NewFake(), nil, edit)
+			second := d.cfg.ScaleSets[0]
+			second.Name = "second"
+			d.cfg.ScaleSets = append(d.cfg.ScaleSets, second)
+			var out bytes.Buffer
+			if err := d.check(context.Background(), &out); err != nil {
+				t.Fatalf("check failed: %v", err)
+			}
+			if !strings.Contains(out.String(), "ok:") {
+				t.Errorf("out = %q, want ok: a warning is not an error", out.String())
+			}
+			verify("check", out.String())
+
+			r := newRig(t, d.cfg)
+			r.start()
+			r.wait("both scale sets started", func() bool { n, _ := r.fleetOptions(); return n == 2 })
+			r.sigs <- syscall.SIGTERM
+			if err, ok := r.result(5 * time.Second); !ok || err != nil {
+				t.Fatalf("run = %v (returned %v)", err, ok)
+			}
+			verify("run", r.out.String())
+		})
+	}
 }
 
 func TestResolveVersion(t *testing.T) {

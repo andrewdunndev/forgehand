@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -63,19 +64,21 @@ func (g *connectGroup) ConnectInfo(ctx context.Context, id string) (provider.Con
 }
 
 func TestConnectInfoFailureIsCounted(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	group := &connectGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}, failures: 1}
-	f := newFleet(t, group, Options{Name: "set", Metrics: reg})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _, _ = f.Acquire(ctx, "a") }()
-	lbl := map[string]string{"scaleset": "set", "stage": "connect_info"}
-	eventually(t, "the connect_info failure to be counted", func() bool {
-		return metric(t, reg, "forgehand_prepare_failures_total", lbl) == 1
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		group := &connectGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}, failures: 1}
+		f := newFleet(t, group, Options{Name: "set", Metrics: reg})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go func() { _, _ = f.Acquire(ctx, "a") }()
+		lbl := map[string]string{"scaleset": "set", "stage": "connect_info"}
+		eventually(t, "the connect_info failure to be counted", func() bool {
+			return metric(t, reg, "forgehand_prepare_failures_total", lbl) == 1
+		})
+		if got := metric(t, reg, "forgehand_prepare_consecutive_failures", nil); got != 1 {
+			t.Errorf("consecutive failures = %v, want 1", got)
+		}
 	})
-	if got := metric(t, reg, "forgehand_prepare_consecutive_failures", nil); got != 1 {
-		t.Errorf("consecutive failures = %v, want 1", got)
-	}
 }
 
 func TestPreparedGuestResetsTheConsecutiveCount(t *testing.T) {

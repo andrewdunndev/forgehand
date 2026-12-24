@@ -18,6 +18,7 @@ import (
 	flprometheus "gitlab.com/gitlab-org/fleeting/fleeting/metrics/prometheus"
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 	"gitlab.com/gitlab-org/fleeting/taskscaler"
+	"gitlab.com/gitlab-org/fleeting/taskscaler/cron"
 	tsprometheus "gitlab.com/gitlab-org/fleeting/taskscaler/metrics/prometheus"
 	"gitlab.com/gitlab-org/fleeting/taskscaler/storage"
 
@@ -113,6 +114,9 @@ func New(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, extr
 func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, kill func(), extra ...taskscaler.Option) (*fleetImpl, error) {
 	settings, err := settings(cfg)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkPolicy(cfg.Policy); err != nil {
 		return nil, err
 	}
 	gone := newDeletions()
@@ -261,6 +265,24 @@ func schedules(policy []config.Policy) []taskscaler.Schedule {
 		})
 	}
 	return out
+}
+
+// checkPolicy finds the schedule errors taskscaler would report only once it
+// runs, when ending it again waits for the jobs of restored instances and then
+// deletes those instances.
+func checkPolicy(policy []config.Policy) error {
+	for i, p := range policy {
+		periods := p.Periods
+		if len(periods) == 0 {
+			periods = []string{"* * * * *"}
+		}
+		for _, period := range periods {
+			if _, err := cron.Parse(period, p.Timezone); err != nil {
+				return fmt.Errorf("autoscaler.policy[%d]: %w", i, err)
+			}
+		}
+	}
+	return nil
 }
 
 // pluginConfig is exactly what the operator wrote under plugin_config.
