@@ -96,6 +96,12 @@ func TestLibvirtRestart(t *testing.T) {
 	for _, j := range next {
 		d.finish(j)
 	}
+
+	// A VM created just before the stop is left behind:
+	// https://gitlab.com/dunn.dev/forgehand/-/work_items/2
+	d.wait("the next idle VM to be ready and the others to be gone", vmLimit, func() bool {
+		return strings.Contains(d.metrics(), `state="idle"} 1`) && len(d.domains()) == 1
+	})
 	d.stop()
 }
 
