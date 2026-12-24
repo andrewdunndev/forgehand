@@ -74,7 +74,7 @@ Without a fixed SSH key, a start deletes the VMs that an earlier run left, and t
 - A VM kept ready by `idle_count` stays.
 - New VMs wait until the old ones are counted, for 3 minutes at most. A `SIGTERM` in that time deletes every VM, but can leave runners registered on GitHub.
 
-The state for this is in `$STATE_DIRECTORY/<scale set name>`. The example unit sets `STATE_DIRECTORY` to `~/.local/state/forgehand`, which systemd may make a link to `~/.config/forgehand`. `run` refuses to start with a fixed key without it. The files hold the guests' SSH private key, so only the service user and root can read them.
+The state for this is in `$STATE_DIRECTORY/<scale set name>`. The example unit sets `STATE_DIRECTORY` to `~/.local/state/forgehand`, which systemd may make a link to `~/.config/forgehand`. With a fixed key, `run` refuses to start if that variable is not set. The files hold the guests' SSH private key, so only the service user and root can read them.
 
 ## Upgrade without waiting for jobs
 
