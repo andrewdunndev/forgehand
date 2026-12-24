@@ -91,19 +91,23 @@ runner-release:
 # Runs internal/vmtest on nested VMs, with libvirt in the job container. The
 # script is fleeting-plugin-libvirt's, which runs the same job. A tag takes the
 # plugin's tag of the same name, or its main when there is none yet.
+# A merge request leaves out the rows that wait minutes for a lease to run out.
+# main and tags run them, and so does a pipeline started by hand on a branch.
 # Only a runner failure is retried: a retried test failure would hide a bug.
 vm-suite:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
   timeout: 30m
   variables:
-    PLUGIN_REF: main
+    PLUGIN_REF: test/vm-rows-leases
   retry:
     max: 1
     when: runner_system_failure
   rules:
     - if: $CI_PIPELINE_SOURCE != "merge_request_event"
     - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml]
+      variables:
+        VM_SUITE_SHORT: "true"
   script:
     - git clone -q --depth 1 --branch "${CI_COMMIT_TAG:-$PLUGIN_REF}" https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin || git clone -q --depth 1 https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin
     - cd /tmp/plugin

@@ -37,7 +37,7 @@ const (
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
 func TestJob(t *testing.T) {
-	d := startDaemon(t, "job-", 1, 0)
+	d := startDaemon(t, "job-", 1, 0, extra{})
 	j := d.github.queue()
 	vm := d.runnerOf(j)
 	if got := d.domains(); !slices.Equal(got, []string{vm}) {
@@ -55,7 +55,7 @@ func TestJob(t *testing.T) {
 // and an idle one. Both must live on, and forgehand must still delete and
 // create VMs. The plugin's connection is to virtproxyd, which stays open.
 func TestLibvirtRestart(t *testing.T) {
-	d := startDaemon(t, "restart-", 3, 1)
+	d := startDaemon(t, "restart-", 3, 1, extra{})
 	first := d.github.queue()
 	busy := d.runnerOf(first)
 	d.wait("a second VM to be ready and idle", vmLimit, func() bool {
@@ -105,7 +105,8 @@ func TestLibvirtRestart(t *testing.T) {
 	d.stop()
 }
 
-// daemon is a running forgehand with one scale set, whose VMs carry prefix.
+// daemon is a running forgehand with one scale set, whose VMs carry prefix. In
+// TestReapRunner it is a gitlab-runner, with neither github nor address.
 type daemon struct {
 	t       *testing.T
 	github  *standIn
@@ -115,20 +116,38 @@ type daemon struct {
 	exited  chan struct{}
 }
 
-func startDaemon(t *testing.T, prefix string, maxInstances, idle int) *daemon {
+// extra is configuration that only some tests need.
+type extra struct {
+	runner string // more keys of the runner table
+	plugin string // more keys of plugin_config
+	ready  string // more commands for a VM that has booted
+	script string // in place of runnerScript
+}
+
+// suite returns the plugin and the base volume to test with.
+func suite(t *testing.T) (plugin, volume string) {
 	t.Helper()
-	plugin, volume := os.Getenv(pluginEnv), os.Getenv(volumeEnv)
+	plugin, volume = os.Getenv(pluginEnv), os.Getenv(volumeEnv)
 	if plugin == "" || volume == "" {
 		t.Skipf("%s and %s are not set", pluginEnv, volumeEnv)
 	}
+	return plugin, volume
+}
+
+func startDaemon(t *testing.T, prefix string, maxInstances, idle int, more extra) *daemon {
+	t.Helper()
+	plugin, volume := suite(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "forgehand")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/forgehand").CombinedOutput(); err != nil {
 		t.Fatalf("building forgehand: %v\n%s", err, out)
 	}
-	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress(t), exited: make(chan struct{})}
+	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress(t)}
 
-	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n"
+	if more.script == "" {
+		more.script = runnerScript
+	}
+	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + more.script + "EOF\n" + more.ready
 	conf := filepath.Join(dir, "forgehand.toml")
 	if err := os.WriteFile(conf, fmt.Appendf(nil, `
 listen_address = %q
@@ -142,6 +161,7 @@ installation_id = 1
 private_key_path = %q
 [scalesets.runner]
 dir = "/opt/actions-runner"
+%s
 [scalesets.autoscaler]
 plugin = %q
 max_instances = %d
@@ -153,38 +173,47 @@ name_prefix = %q
 firmware = "bios"
 vcpu_count = 1
 memory_mib = 768
+%s
 [scalesets.autoscaler.connector_config]
 username = "root"
 [[scalesets.autoscaler.policy]]
 idle_count = %d
-`, d.address, d.github.appKey, plugin, maxInstances, install, volume, prefix, idle), 0o600); err != nil {
+`, d.address, d.github.appKey, more.runner, plugin, maxInstances, install, volume, prefix, more.plugin, idle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	log, err := os.Create(filepath.Join(dir, "forgehand.log"))
+	cmd := exec.Command(bin, "run", "-c", conf)
+	cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
+	d.start(cmd)
+	return d
+}
+
+// start runs cmd as the daemon, in a process group that its plugin shares.
+func (d *daemon) start(cmd *exec.Cmd) {
+	d.t.Helper()
+	log, err := os.Create(filepath.Join(d.t.TempDir(), "log"))
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
-	d.cmd = exec.Command(bin, "run", "-c", conf)
-	d.cmd.Env = append(os.Environ(), "HTTPS_PROXY="+d.github.proxy, "SSL_CERT_FILE="+d.github.ca)
-	d.cmd.Stdout, d.cmd.Stderr = log, log
-	if err := d.cmd.Start(); err != nil {
-		t.Fatal(err)
+	d.cmd, d.exited = cmd, make(chan struct{})
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		d.t.Fatal(err)
 	}
 	go func() {
-		_ = d.cmd.Wait()
+		_ = cmd.Wait()
 		close(d.exited)
 	}()
-	t.Cleanup(func() {
-		_ = d.cmd.Process.Kill()
+	d.t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-d.exited
-		if t.Failed() {
+		if d.t.Failed() {
 			out, _ := os.ReadFile(log.Name())
 			lines := strings.SplitAfter(string(out), "\n")
-			t.Logf("the end of forgehand's log:\n%s", strings.Join(lines[max(0, len(lines)-40):], ""))
+			d.t.Logf("the end of the log of %s:\n%s", filepath.Base(cmd.Path), strings.Join(lines[max(0, len(lines)-40):], ""))
 		}
 	})
-	return d
 }
 
 // stop ends the daemon as a service manager does. It must delete its VMs.
@@ -280,6 +309,18 @@ func (d *daemon) volumes() []string {
 // starts with the daemon's prefix.
 func (d *daemon) virsh(args ...string) []string {
 	d.t.Helper()
+	var names []string
+	for line := range strings.Lines(virsh(d.t, args...)) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
+			names = append(names, f[0])
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func virsh(t *testing.T, args ...string) string {
+	t.Helper()
 	var stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
@@ -287,16 +328,9 @@ func (d *daemon) virsh(args ...string) []string {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		d.t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
-	var names []string
-	for line := range strings.Lines(string(out)) {
-		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
-			names = append(names, f[0])
-		}
-	}
-	slices.Sort(names)
-	return names
+	return string(out)
 }
 
 // qemus returns the process of each VM.
