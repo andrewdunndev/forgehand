@@ -110,3 +110,16 @@ func TestEnsureLookupError(t *testing.T) {
 		t.Error("created a set after a failed lookup")
 	}
 }
+
+type noCreate struct{ *Fake }
+
+func (noCreate) CreateRunnerScaleSet(context.Context, *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	return nil, errors.New("403")
+}
+
+func TestEnsureCreateErrorNamesTheSet(t *testing.T) {
+	set, err := EnsureScaleSet(context.Background(), noCreate{NewFake()}, "example", []string{"example"})
+	if set != nil || err == nil || !strings.Contains(err.Error(), `create scale set "example": 403`) {
+		t.Fatalf("= %v, %v; want no set and an error naming it", set, err)
+	}
+}
