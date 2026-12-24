@@ -97,8 +97,6 @@ func TestLibvirtRestart(t *testing.T) {
 		d.finish(j)
 	}
 
-	// A VM created just before the stop is left behind:
-	// https://gitlab.com/dunn.dev/forgehand/-/work_items/2
 	d.wait("the next idle VM to be ready and the others to be gone", vmLimit, func() bool {
 		return strings.Contains(d.metrics(), `state="idle"} 1`) && len(d.domains()) == 1
 	})
@@ -219,9 +217,19 @@ func (d *daemon) start(cmd *exec.Cmd) {
 // stop ends the daemon as a service manager does. It must delete its VMs.
 func (d *daemon) stop() {
 	d.t.Helper()
+	d.terminate()
+	d.stopped()
+}
+
+func (d *daemon) terminate() {
+	d.t.Helper()
 	if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		d.t.Fatal(err)
 	}
+}
+
+func (d *daemon) stopped() {
+	d.t.Helper()
 	select {
 	case <-d.exited:
 	case <-time.After(limit):
