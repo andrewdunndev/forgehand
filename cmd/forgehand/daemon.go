@@ -37,6 +37,9 @@ const (
 	startRetries  = 7
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
+	// reapStartWindow is how late a job may start in the libvirt plugin's
+	// advice for reap_after.
+	reapStartWindow = 30 * time.Minute
 )
 
 // deps are the outside world the daemon is built on.
@@ -278,6 +281,12 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 			if s.Autoscaler.ConnectorConfig.UseStaticCredentials {
 				return fmt.Errorf("scaleset %q: STATE_DIRECTORY is not set: static guest credentials keep restart state there; run under systemd with StateDirectory=forgehand", s.Name)
 			}
+		}
+	}
+
+	for _, s := range d.cfg.ScaleSets {
+		if w := reapWarning(s); w != "" {
+			d.log.Warn(w, "scaleset", s.Name)
 		}
 	}
 
@@ -606,6 +615,9 @@ func (d *daemon) stop(units []*unit, stopListening context.CancelFunc) error {
 func (d *daemon) check(ctx context.Context, out io.Writer) error {
 	var errs []error
 	for _, s := range d.cfg.ScaleSets {
+		if w := reapWarning(s); w != "" {
+			_, _ = fmt.Fprintf(out, "%s: warning: %s\n", s.Name, w)
+		}
 		if err := d.checkOne(ctx, s, out); err != nil {
 			errs = append(errs, fmt.Errorf("scaleset %q: %w", s.Name, err))
 		}
@@ -615,6 +627,19 @@ func (d *daemon) check(ctx context.Context, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(out, "ok: the configuration is valid; plugin_config is checked when run starts the plugin")
 	return nil
+}
+
+// reapWarning says that a job can start later than the plugin's advice for
+// reap_after allows, so that the reaper could delete its VM while it runs. It
+// is empty when reap_after is unset or the timeouts are within the advice.
+func reapWarning(cfg config.ScaleSet) string {
+	reapAfter, ok := cfg.Autoscaler.PluginConfig["reap_after"]
+	late := runner.GuardAfter(cfg.Runner)
+	if !ok || reapAfter == "" || late <= reapStartWindow {
+		return ""
+	}
+	return fmt.Sprintf("plugin_config.reap_after is %v, but with listen_timeout %s and idle_timeout %s a job can start up to %s after its VM is handed out, not the %s the plugin's advice assumes: raise reap_after to at least the longest job plus %s",
+		reapAfter, time.Duration(cfg.Runner.ListenTimeout), time.Duration(cfg.Runner.IdleTimeout), late, reapStartWindow, late)
 }
 
 func (d *daemon) checkLocal(cfg config.ScaleSet, out io.Writer) error {

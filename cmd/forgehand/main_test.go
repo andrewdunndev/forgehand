@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/hashicorp/go-hclog"
@@ -187,6 +188,74 @@ func TestCheck(t *testing.T) {
 			t.Errorf("err = %v, out = %q", err, out.String())
 		}
 	})
+}
+
+func TestReapWarning(t *testing.T) {
+	minutes := func(n int) config.Duration { return config.Duration(time.Duration(n) * time.Minute) }
+	for _, tc := range []struct {
+		name         string
+		listen, idle int
+		plugin       map[string]any
+		want         []string
+	}{
+		{"over 30 minutes", 20, 6, map[string]any{"reap_after": "6h30m"}, []string{"reap_after is 6h30m", "listen_timeout 20m0s", "idle_timeout 6m0s", "31m0s", "raise reap_after"}},
+		{"exactly 30 minutes", 20, 5, map[string]any{"reap_after": "6h30m"}, nil},
+		{"no reap_after", 20, 6, map[string]any{"name_prefix": "ci-"}, nil},
+		{"empty reap_after", 20, 6, map[string]any{"reap_after": ""}, nil},
+		{"no plugin_config", 20, 6, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edit := func(s *config.ScaleSet) {
+				s.Runner.ListenTimeout, s.Runner.IdleTimeout = minutes(tc.listen), minutes(tc.idle)
+				s.Autoscaler.PluginConfig = tc.plugin
+			}
+			verify := func(where, out string) {
+				t.Helper()
+				var warned []string
+				for line := range strings.Lines(out) {
+					if strings.Contains(line, "reap_after") {
+						warned = append(warned, line)
+					}
+				}
+				if tc.want == nil {
+					if len(warned) != 0 {
+						t.Errorf("%s warned %q, want nothing", where, warned)
+					}
+					return
+				}
+				if len(warned) != 2 || !strings.Contains(warned[0], "example") || !strings.Contains(warned[1], "second") {
+					t.Fatalf("%s warned %q, want one line for each scale set", where, warned)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(warned[0], want) {
+						t.Errorf("%s warned %q, want it to say %q", where, warned[0], want)
+					}
+				}
+			}
+
+			d := checkDaemon(t, github.NewFake(), nil, edit)
+			second := d.cfg.ScaleSets[0]
+			second.Name = "second"
+			d.cfg.ScaleSets = append(d.cfg.ScaleSets, second)
+			var out bytes.Buffer
+			if err := d.check(context.Background(), &out); err != nil {
+				t.Fatalf("check failed: %v", err)
+			}
+			if !strings.Contains(out.String(), "ok:") {
+				t.Errorf("out = %q, want ok: a warning is not an error", out.String())
+			}
+			verify("check", out.String())
+
+			r := newRig(t, d.cfg)
+			r.start()
+			r.wait("both scale sets started", func() bool { n, _ := r.fleetOptions(); return n == 2 })
+			r.sigs <- syscall.SIGTERM
+			if err, ok := r.result(5 * time.Second); !ok || err != nil {
+				t.Fatalf("run = %v (returned %v)", err, ok)
+			}
+			verify("run", r.out.String())
+		})
+	}
 }
 
 func TestResolveVersion(t *testing.T) {
