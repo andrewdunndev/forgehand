@@ -190,9 +190,19 @@ idle_count = %d
 // stop ends the daemon as a service manager does. It must delete its VMs.
 func (d *daemon) stop() {
 	d.t.Helper()
+	d.terminate()
+	d.stopped()
+}
+
+func (d *daemon) terminate() {
+	d.t.Helper()
 	if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		d.t.Fatal(err)
 	}
+}
+
+func (d *daemon) stopped() {
+	d.t.Helper()
 	select {
 	case <-d.exited:
 	case <-time.After(limit):
