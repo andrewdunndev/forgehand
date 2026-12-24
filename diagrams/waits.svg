@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 356" width="640" height="569.6" role="img" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" aria-label="forgehand waits for a VM, then for its runner, then for a job; each wait has a timeout key, and of the three timeouts only the runner&#x27;s counts toward the five failures in a row that stop forgehand.">
+  <defs>
+    <marker id="waits-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 Z" fill="#404040"/></marker>
+    <marker id="waits-arrow-moss" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><path d="M0,0 L9,3.5 L0,7 Z" fill="#4a6741"/></marker>
+  </defs>
+  <g font-family="IBM Plex Sans, Helvetica, Arial, sans-serif">
+    <rect x="0.5" y="0.5" width="399" height="355" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <!-- arrows, under every label and node -->
+    <path d="M90,88 V120" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <path d="M90,172 V204" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <path d="M90,256 V288" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <path d="M164,62 H236" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <path d="M164,146 H236" fill="none" stroke="#4a6741" stroke-width="1.5" marker-end="url(#waits-arrow-moss)"/>
+    <path d="M164,230 H236" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <path d="M164,314 H236" fill="none" stroke="#404040" stroke-width="1.5" marker-end="url(#waits-arrow)"/>
+    <!-- labels, each on its own ground -->
+    <rect x="98" y="96" width="56" height="12" fill="#ffffff"/>
+    <text x="98" y="105" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">VM is ready</text>
+    <rect x="98" y="180" width="96" height="12" fill="#ffffff"/>
+    <text x="98" y="189" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">runner is listening</text>
+    <rect x="98" y="264" width="52" height="12" fill="#ffffff"/>
+    <text x="98" y="273" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">job starts</text>
+    <rect x="190" y="42" width="20" height="12" fill="#ffffff"/>
+    <text x="200" y="51" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">15m</text>
+    <rect x="194" y="126" width="12" height="12" fill="#ffffff"/>
+    <text x="200" y="135" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">3m</text>
+    <rect x="172" y="154" width="56" height="12" fill="#ffffff"/>
+    <text x="200" y="163" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">or it exits</text>
+    <rect x="194" y="210" width="12" height="12" fill="#ffffff"/>
+    <text x="200" y="219" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">5m</text>
+    <rect x="178" y="294" width="44" height="12" fill="#ffffff"/>
+    <text x="200" y="303" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" fill="#404040">job ends</text>
+    <text x="90" y="26" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">WAIT, AND ITS KEY</text>
+    <text x="200" y="26" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">DEFAULT</text>
+    <text x="310" y="26" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">WHAT HAPPENS THEN</text>
+    <!-- nodes -->
+    <rect x="16" y="36" width="148" height="52" rx="6" fill="#f4f4f4" stroke="#e0e0e0"/>
+    <text x="90" y="52" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">WAIT 1</text>
+    <text x="90" y="67" text-anchor="middle" font-weight="600" font-size="12" fill="#0a0a0a">for a VM</text>
+    <text x="90" y="80" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#404040">instance_acquire_timeout</text>
+    <rect x="16" y="120" width="148" height="52" rx="6" fill="#f4f4f4" stroke="#e0e0e0"/>
+    <text x="90" y="136" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">WAIT 2</text>
+    <text x="90" y="151" text-anchor="middle" font-weight="600" font-size="12" fill="#0a0a0a">for the runner</text>
+    <text x="90" y="164" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#404040">listen_timeout</text>
+    <rect x="16" y="204" width="148" height="52" rx="6" fill="#f4f4f4" stroke="#e0e0e0"/>
+    <text x="90" y="220" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">WAIT 3</text>
+    <text x="90" y="235" text-anchor="middle" font-weight="600" font-size="12" fill="#0a0a0a">for a job</text>
+    <text x="90" y="248" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#404040">idle_timeout</text>
+    <rect x="16" y="288" width="148" height="52" rx="6" fill="#f4f4f4" stroke="#e0e0e0"/>
+    <text x="90" y="304" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">NO MORE WAITS</text>
+    <text x="90" y="319" text-anchor="middle" font-weight="600" font-size="12" fill="#0a0a0a">job runs</text>
+    <text x="90" y="332" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#404040">as long as it takes</text>
+    <rect x="236" y="36" width="148" height="52" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <text x="310" y="52" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">NOT COUNTED</text>
+    <text x="310" y="67" text-anchor="middle" font-weight="600" font-size="12" fill="#404040">tries again</text>
+    <text x="310" y="80" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#707070">the host may be full</text>
+    <rect x="236" y="120" width="148" height="52" rx="6" fill="#4a6741"/>
+    <text x="310" y="136" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#ffffff">COUNTS AS A FAILURE</text>
+    <text x="310" y="151" text-anchor="middle" font-weight="600" font-size="12" fill="#ffffff">VM deleted</text>
+    <text x="310" y="164" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#ffffff">5 in a row stop forgehand</text>
+    <rect x="236" y="204" width="148" height="52" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <text x="310" y="220" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">NOT COUNTED</text>
+    <text x="310" y="235" text-anchor="middle" font-weight="600" font-size="12" fill="#404040">VM deleted</text>
+    <text x="310" y="248" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#707070">no job came</text>
+    <rect x="236" y="288" width="148" height="52" rx="6" fill="#ffffff" stroke="#e0e0e0"/>
+    <text x="310" y="304" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="8" letter-spacing="0.08em" fill="#707070">COUNT BACK TO ZERO</text>
+    <text x="310" y="319" text-anchor="middle" font-weight="600" font-size="12" fill="#404040">VM deleted</text>
+    <text x="310" y="332" text-anchor="middle" font-family="IBM Plex Mono, Menlo, monospace" font-size="9" fill="#707070">job passed or failed</text>
+  </g>
+</svg>

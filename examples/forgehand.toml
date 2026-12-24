@@ -38,7 +38,7 @@ dir = "/opt/actions-runner"
 plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # required: the most VMs this scale set may hold at once. It counts this scale
 # set only: values add up across scale sets and gitlab-runner, and nothing caps
-# the host. For a host-wide cap, see the plugin's admit_command and resource_partition.
+# the host. For a host-wide cap, see the plugin's admit_command and memory_budget_mib.
 max_instances = 4
 # Readiness gate. Run in the guest over SSH once it connects (the connection
 # retries until connector_config.timeout); a VM takes a job only after it exits 0.
@@ -58,6 +58,17 @@ name_prefix = "forgehand-"
 # required: "bios" for a legacy BIOS base volume, or "efi" for a UEFI one, which
 # also needs nvram_template naming a qcow2 volume in pool_name.
 firmware = "bios"
+# The libvirt network of the VMs, here libvirt's stock one. SSH host keys are not
+# checked, so keep the filter: it stops a guest from taking another's address.
+network_name = "default"
+nwfilter = "clean-traffic"
+
+# Allow only the address that DHCP leased to the VM. Without this the filter
+# trusts the first address a guest sends from.
+[scalesets.autoscaler.plugin_config.nwfilter_parameters]
+CTRL_IP_LEARNING = "dhcp"
+# the network's DHCP server: the <ip address> in "virsh net-dumpxml default"
+DHCPSERVER = "192.168.122.1"
 
 [scalesets.autoscaler.connector_config]
 protocol = "ssh"
@@ -76,41 +87,71 @@ idle_count = 0
 # A hardware class is its own scale set: one [[scalesets]] per class, each with
 # its own labels, name_prefix and plugin_config, so a workflow picks the class
 # with runs-on. These are fleeting-plugin-libvirt's keys; its README has the rest.
-#
+# To use one, remove one "#" and the space after it from each line of its block.
+
+# # A TPM 2.0 in each VM.
 # [[scalesets]]
 # name = "example-tpm"
 # url = "https://github.com/owner/repo"
 # labels = ["self-hosted", "example-tpm"]
-# (github_app, runner and connector_config as above)
+#
+# [scalesets.github_app]
+# client_id = "Iv1.0000000000000000"
+# installation_id = 12345678
+# private_key_path = "/var/srv/forgehand/.config/forgehand/app.pem"
+#
+# [scalesets.runner]
+# dir = "/opt/actions-runner"
 #
 # [scalesets.autoscaler]
 # plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # max_instances = 2
+# instance_ready_command = "true"
 #
 # [scalesets.autoscaler.plugin_config]
 # pool_name = "images"
 # base_volume_name = "golden.qcow2"
 # name_prefix = "forgehand-tpm-"
 # firmware = "bios"
+# network_name = "default"
+# nwfilter = "clean-traffic"
+# nwfilter_parameters = { CTRL_IP_LEARNING = "dhcp", DHCPSERVER = "192.168.122.1" }
 # tpm = true
 #
+# [scalesets.autoscaler.connector_config]
+# username = "runner"
+
+# # A host PCI device passed through to each VM. The device may keep state between
+# # jobs, so serve trusted repositories only.
 # [[scalesets]]
 # name = "example-pci"
 # url = "https://github.com/owner/repo"
 # labels = ["self-hosted", "example-pci"]
-# (github_app, runner and connector_config as above)
+#
+# [scalesets.github_app]
+# client_id = "Iv1.0000000000000000"
+# installation_id = 12345678
+# private_key_path = "/var/srv/forgehand/.config/forgehand/app.pem"
+#
+# [scalesets.runner]
+# dir = "/opt/actions-runner"
 #
 # [scalesets.autoscaler]
 # plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
 # # at most the number of addresses in pci_devices
-# # each pci_devices scale set needs its own pool, disjoint from every other scale set's;
-# # overlap makes max_instances overstate capacity
 # max_instances = 1
+# instance_ready_command = "true"
 #
 # [scalesets.autoscaler.plugin_config]
 # pool_name = "images"
 # base_volume_name = "golden.qcow2"
 # name_prefix = "forgehand-pci-"
 # firmware = "bios"
-# a passed-through device may keep state between jobs: serve trusted repositories only (see the plugin README)
+# network_name = "default"
+# nwfilter = "clean-traffic"
+# nwfilter_parameters = { CTRL_IP_LEARNING = "dhcp", DHCPSERVER = "192.168.122.1" }
+# # addresses that no other scale set lists
 # pci_devices = ["0000:01:00.0"]
+#
+# [scalesets.autoscaler.connector_config]
+# username = "runner"
