@@ -27,7 +27,8 @@ disclosure date within thirty days. Please do not open a public issue first.
 ## Out of scope
 
 - The unauthenticated `/metrics` endpoint on a non-loopback `listen_address`.
-  The README documents it; bind it to loopback or firewall it.
+  [docs/operations.md](docs/operations.md#metrics) says so; bind it to loopback or
+  firewall it.
 - Vulnerabilities in a fleeting plugin, GitHub or actions/runner. Report those
   to their maintainers.
 - Issues that need an attacker who already controls the host or the config file.
@@ -38,9 +39,11 @@ disclosure date within thirty days. Please do not open a public issue first.
 Guest SSH host keys are not verified, because fleeting's connector ignores
 them. The guest network must stop guests spoofing each other's IP or MAC. Port
 isolation alone does not: a guest's ARP reply can still reach the host and
-redirect its SSH, and only a filter stops that. Set the libvirt plugin's opt-in
-`nwfilter` key (and `nwfilter_parameters` where the filter needs them) to an
-existing nwfilter, and use `clean-traffic`; the [plugin
-README](https://gitlab.com/dunn.dev/fleeting-plugin-libvirt) defines the keys
-and parameters. An SR-IOV hostdev NIC gets no nwfilter, and VF spoofchk stops
-MAC spoofing only, not a forged ARP or IP claim.
+redirect its SSH, and only a filter stops that. With the libvirt plugin, set
+`nwfilter` to `clean-traffic` and give it both parameters, `CTRL_IP_LEARNING =
+"dhcp"` and `DHCPSERVER`: without the first, a guest can claim another's address
+before that guest's first packet.
+[docs/configuration.md](docs/configuration.md#guest-network) has the lines, and
+[examples/forgehand.toml](examples/forgehand.toml) sets them. An SR-IOV hostdev
+NIC gets no nwfilter, and VF spoofchk stops MAC spoofing only, not a forged ARP
+or IP claim.
