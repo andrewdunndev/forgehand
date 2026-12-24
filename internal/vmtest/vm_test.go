@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -143,7 +143,7 @@ func startDaemon(t *testing.T, prefix string, maxInstances, idle int, more extra
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/forgehand").CombinedOutput(); err != nil {
 		t.Fatalf("building forgehand: %v\n%s", err, out)
 	}
-	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress(t)}
+	d := &daemon{t: t, github: newStandIn(t), prefix: prefix, address: freeAddress()}
 
 	if more.script == "" {
 		more.script = runnerScript
@@ -299,15 +299,13 @@ func (d *daemon) gone(vm string) {
 	})
 }
 
-// freeAddress is a loopback address that nothing listens on.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+var lastPort atomic.Int32
+
+// freeAddress returns a loopback address for one daemon. Its port is below
+// those that Linux gives to a listener on port 0, so no such listener can take
+// it before the daemon does.
+func freeAddress() string {
+	return fmt.Sprintf("127.0.0.1:%d", 20000+lastPort.Add(1))
 }
 
 func (d *daemon) logged() string {
@@ -417,9 +415,11 @@ func (d *daemon) restartLibvirt() {
 	if err := exec.Command("virtqemud", "--daemon").Run(); err != nil {
 		d.t.Fatalf("starting virtqemud again: %v", err)
 	}
-	if now := running(); len(now) != 1 || now[0] == old[0] {
-		d.t.Fatalf("virtqemud was process %v and is %v after the restart", old, now)
-	}
+	// The process that puts virtqemud in the background can outlast the command.
+	d.wait("exactly one new virtqemud to be left", limit, func() bool {
+		now := running()
+		return len(now) == 1 && now[0] != old[0]
+	})
 }
 
 // processes lists the processes whose arguments match. A process that has

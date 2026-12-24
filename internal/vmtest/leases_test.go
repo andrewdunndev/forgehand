@@ -111,7 +111,7 @@ func TestReapRunner(t *testing.T) {
 	gitlab := httptest.NewServer(gitlabStandIn("touch " + started + "; sleep 3600"))
 	t.Cleanup(gitlab.Close)
 
-	d := &daemon{t: t, prefix: "glr-", address: freeAddress(t)}
+	d := &daemon{t: t, prefix: "glr-", address: freeAddress()}
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "config.toml")
 	if err := os.WriteFile(conf, fmt.Appendf(nil, `
