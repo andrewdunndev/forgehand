@@ -47,10 +47,11 @@ func TestJob(t *testing.T) {
 	d.stop()
 }
 
-// TestLibvirtdRestart restarts libvirtd under a VM that runs a job and an idle
-// one. Both must live on, and the daemon must still delete and create VMs.
-func TestLibvirtdRestart(t *testing.T) {
-	d := startDaemon(t, "libvirtd-", 3, 1)
+// TestLibvirtRestart restarts libvirt's QEMU daemon under a VM that runs a job
+// and an idle one. Both must live on, and forgehand must still delete and
+// create VMs. The plugin's connection is to virtproxyd, which stays open.
+func TestLibvirtRestart(t *testing.T) {
+	d := startDaemon(t, "restart-", 3, 1)
 	first := d.github.queue()
 	busy := d.runnerOf(first)
 	d.wait("a second VM to be ready and idle", vmLimit, func() bool {
@@ -63,7 +64,7 @@ func TestLibvirtdRestart(t *testing.T) {
 	}
 	vms := d.qemus(before)
 
-	d.restartLibvirtd()
+	d.restartLibvirt()
 
 	if after := d.qemus(before); !slices.Equal(after, vms) {
 		t.Fatalf("the QEMU processes of %v were %v and are %v after the restart", before, vms, after)
@@ -294,26 +295,26 @@ func (d *daemon) qemus(vms []string) []int {
 	return pids
 }
 
-// restartLibvirtd does what a service manager would, and returns once the new
-// libvirtd answers.
-func (d *daemon) restartLibvirtd() {
+// restartLibvirt does what a service manager would, and returns once the new
+// virtqemud answers.
+func (d *daemon) restartLibvirt() {
 	d.t.Helper()
 	running := func() []int {
-		return processes(func(args []string) bool { return filepath.Base(args[0]) == "libvirtd" })
+		return processes(func(args []string) bool { return filepath.Base(args[0]) == "virtqemud" })
 	}
 	old := running()
 	if len(old) != 1 {
-		d.t.Fatalf("the libvirtd processes are %v, want one", old)
+		d.t.Fatalf("the virtqemud processes are %v, want one", old)
 	}
 	if err := syscall.Kill(old[0], syscall.SIGTERM); err != nil {
 		d.t.Fatal(err)
 	}
-	d.wait("libvirtd to exit after SIGTERM", limit, func() bool { return len(running()) == 0 })
-	if err := exec.Command("libvirtd", "--daemon").Run(); err != nil {
-		d.t.Fatalf("starting libvirtd again: %v", err)
+	d.wait("virtqemud to exit after SIGTERM", limit, func() bool { return len(running()) == 0 })
+	if err := exec.Command("virtqemud", "--daemon").Run(); err != nil {
+		d.t.Fatalf("starting virtqemud again: %v", err)
 	}
 	if now := running(); len(now) != 1 || now[0] == old[0] {
-		d.t.Fatalf("libvirtd was process %v and is %v after the restart", old, now)
+		d.t.Fatalf("virtqemud was process %v and is %v after the restart", old, now)
 	}
 }
 
