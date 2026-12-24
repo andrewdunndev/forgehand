@@ -253,7 +253,9 @@ func TestIdleGuard(t *testing.T) {
 	}
 
 	listened, last, end := time.Now(), time.Now(), waits
-	await(t, "the guard in the guest to stop a runner without a job", guard+30*time.Second, 2*time.Second, func() bool {
+	// The guard counts its own short sleeps, so it is late by what the commands
+	// between them take: up to 30 s here on a slow machine.
+	await(t, "the guard in the guest to stop a runner without a job", guard+guard/4, 2*time.Second, func() bool {
 		if end = state(); end == waits {
 			last = time.Now()
 		}
@@ -680,6 +682,7 @@ func (g *guest) runner() string {
 // gitlabRunner downloads the pinned gitlab-runner.
 func gitlabRunner(t *testing.T) string {
 	t.Helper()
+	defer logWait(t, "the download of gitlab-runner", time.Now())
 	bin := filepath.Join(t.TempDir(), "gitlab-runner")
 	from := "https://gitlab-runner-downloads.s3.amazonaws.com/v" + gitlabRunnerVersion + "/binaries/gitlab-runner-linux-amd64"
 	ctx, cancel := context.WithTimeout(context.Background(), vmLimit)
