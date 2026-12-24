@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +286,65 @@ func TestExampleHardwareLoads(t *testing.T) {
 			t.Errorf("%s: guests could take each other's address: %v", s.Name, s.Autoscaler.PluginConfig)
 		}
 	}
+}
+
+// TestDocumentedKeys holds the key tables in docs/configuration.md to the keys
+// in Config and to the defaults that Parse sets.
+func TestDocumentedKeys(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	documented := map[string]string{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z_.]+)` \\| `?([^|`]+)`? \\|").FindAllStringSubmatch(string(doc), -1) {
+		documented[row[1]] = row[2]
+	}
+	keys := tomlKeys(reflect.TypeFor[Config](), "")
+	for _, key := range keys {
+		if documented[key] == "" {
+			t.Errorf("docs/configuration.md does not list %s", key)
+		}
+	}
+	for key := range documented {
+		if !slices.Contains(keys, key) {
+			t.Errorf("docs/configuration.md lists %s, which is no key", key)
+		}
+	}
+	for key, d := range map[string]Duration{
+		"runner.listen_timeout":               defaultListenTimeout,
+		"runner.idle_timeout":                 defaultIdleTimeout,
+		"autoscaler.instance_acquire_timeout": defaultInstanceAcquireTimeout,
+		"shutdown_timeout":                    Duration(defaultShutdownTimeout * time.Second),
+	} {
+		got := documented[key]
+		if key == "shutdown_timeout" {
+			got += "s"
+		}
+		if parsed, err := time.ParseDuration(got); err != nil || Duration(parsed) != d {
+			t.Errorf("docs/configuration.md gives %s the default %s, the code %s", key, got, time.Duration(d))
+		}
+	}
+}
+
+// tomlKeys lists the keys of a table and of the tables in it, a scale set's
+// without their prefix.
+func tomlKeys(table reflect.Type, prefix string) []string {
+	var keys []string
+	for f := range table.Fields() {
+		key, typ := prefix+f.Tag.Get("toml"), f.Type
+		if typ.Kind() == reflect.Slice {
+			typ = typ.Elem()
+		}
+		switch {
+		case key == "scalesets":
+			keys = append(keys, tomlKeys(typ, "")...)
+		case typ.Kind() == reflect.Struct:
+			keys = append(keys, tomlKeys(typ, key+".")...)
+		default:
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func TestParseRejectsURLForms(t *testing.T) {
