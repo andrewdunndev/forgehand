@@ -199,7 +199,7 @@ func TestLineWriterSplitsAnOverlongLine(t *testing.T) {
 	for _, l := range lines {
 		got = append(got, len(l))
 	}
-	if want := []int{lineLimit, lineLimit, 32 << 10, len(markerListening)}; !slices.Equal(got, want) {
+	if want := []int{lineLimit, lineLimit, 32 << 10, len(MarkerListening)}; !slices.Equal(got, want) {
 		t.Errorf("line lengths = %v, want %v", got, want)
 	}
 

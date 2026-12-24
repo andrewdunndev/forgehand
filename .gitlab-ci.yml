@@ -88,6 +88,27 @@ runner-release:
     # A skipped or renamed test must not pass.
     - grep -q '^--- PASS. TestRunnerRelease ' release.log
 
+# Runs internal/vmtest on nested VMs, with libvirt in the job container. The
+# script is fleeting-plugin-libvirt's, which runs the same job. A tag takes the
+# plugin's tag of the same name, or its main when there is none yet.
+# Only a runner failure is retried: a retried test failure would hide a bug.
+vm-suite:
+  stage: test
+  image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
+  timeout: 30m
+  variables:
+    PLUGIN_REF: main
+  retry:
+    max: 1
+    when: runner_system_failure
+  rules:
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+    - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml]
+  script:
+    - git clone -q --depth 1 --branch "${CI_COMMIT_TAG:-$PLUGIN_REF}" https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin || git clone -q --depth 1 https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin
+    - cd /tmp/plugin
+    - scripts/vm-suite.sh "$CI_PROJECT_DIR"
+
 alerts:
   stage: test
   image:
