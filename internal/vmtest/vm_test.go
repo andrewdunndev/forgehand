@@ -239,6 +239,7 @@ func (d *daemon) stop() {
 // the daemon exits first.
 func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
 	d.t.Helper()
+	defer logWait(d.t, what, time.Now())
 	for end := time.Now().Add(limit); !ok(); {
 		if time.Now().After(end) {
 			d.t.Fatalf("waited %s for %s", limit, what)
@@ -248,6 +249,14 @@ func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
 			d.t.Fatalf("forgehand exited while the test waited for %s", what)
 		case <-time.After(200 * time.Millisecond):
 		}
+	}
+}
+
+// logWait shows which wait made a slow run slow.
+func logWait(t *testing.T, what string, start time.Time) {
+	t.Helper()
+	if took := time.Since(start).Round(time.Second); took > 0 {
+		t.Logf("%s after waiting for %s", took, what)
 	}
 }
 

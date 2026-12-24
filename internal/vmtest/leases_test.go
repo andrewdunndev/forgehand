@@ -153,9 +153,12 @@ idle_count = 0
 	vm := d.acquired()
 	g := &guest{t: t, vm: vm, key: key}
 	d.wait("the job's script to run in the guest", vmLimit, func() bool {
-		out, err := g.try("[ -d /sys/firmware/efi ] && [ -e " + started + " ] && echo yes")
+		out, err := g.try("[ -e " + started + " ] && echo yes")
 		return err == nil && out == "yes"
 	})
+	if got := g.run("[ -d /sys/firmware/efi ] && echo UEFI || echo BIOS"); got != "UEFI" {
+		t.Fatalf("the guest booted with %s, so it proves nothing about NVRAM", got)
+	}
 	r := newReaper(t)
 
 	r.crash(d)
@@ -275,7 +278,8 @@ func TestIdleGuard(t *testing.T) {
 		t.Errorf("the QEMU process of %s was %v and is %v", vm, qemu, now)
 	}
 
-	// Without a lease the VM stays until someone removes it.
+	// Without a lease the VM stays until someone removes it. A longer one would
+	// only make this test wait for the reaper as well.
 	virsh(t, "destroy", vm)
 	virsh(t, "vol-delete", "--pool", "images", vm)
 	d.empty()
@@ -284,6 +288,7 @@ func TestIdleGuard(t *testing.T) {
 // await polls until ok, and fails the test when that takes longer than limit.
 func await(t *testing.T, what string, limit, every time.Duration, ok func() bool) {
 	t.Helper()
+	defer logWait(t, what, time.Now())
 	for end := time.Now().Add(limit); !ok(); time.Sleep(every) {
 		if time.Now().After(end) {
 			t.Fatalf("waited %s for %s", limit, what)
