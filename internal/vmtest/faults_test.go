@@ -20,7 +20,7 @@ import (
 // running one finish on its VM, and exit with an error.
 func TestBreaker(t *testing.T) {
 	t.Parallel()
-	d := startDaemon(t, "breaker-", 2, 0)
+	d := startDaemon(t, "breaker-", 2, 0, extra{})
 	first := d.github.queue()
 	busy := d.runnerOf(first)
 	process := d.qemus([]string{busy})
@@ -64,22 +64,28 @@ func TestBreaker(t *testing.T) {
 // replace that VM before a job gets it, and hand out the healthy one.
 func TestDeadIdleVM(t *testing.T) {
 	t.Parallel()
-	d := startDaemon(t, "idle-", 2, 2)
+	// The test has no key to the guests, so each stops its SSH server when
+	// something connects to port 9.
+	d := startDaemon(t, "idle-", 2, 2, extra{
+		ready: "systemd-run --quiet --socket-property=ListenStream=9 systemctl stop sshd.socket sshd.service",
+	})
 	ready := func() bool { return strings.Contains(d.metrics(), `state="idle"} 2`) && len(d.domains()) == 2 }
 	d.wait("two VMs to be ready and idle", vmLimit, ready)
 	vms := d.domains()
 	processes := d.qemus(vms)
 	dead, healthy := vms[0], vms[1]
 	for _, vm := range vms {
-		if err := d.dialSSH(vm); err != nil {
+		if err := d.dial(vm, "22"); err != nil {
 			t.Fatalf("before the fault, SSH to %s: %v", vm, err)
 		}
 	}
 
-	d.github.silence(d.guestAddress(dead))
+	if err := d.dial(dead, "9"); err != nil {
+		t.Fatalf("telling %s to stop its SSH server: %v", dead, err)
+	}
 	// A refusal comes from the guest's kernel, so the guest still runs.
-	d.wait("the guest of "+dead+" to refuse SSH", limit, func() bool { return errors.Is(d.dialSSH(dead), syscall.ECONNREFUSED) })
-	if err := d.dialSSH(healthy); err != nil {
+	d.wait("the guest of "+dead+" to refuse SSH", limit, func() bool { return errors.Is(d.dial(dead, "22"), syscall.ECONNREFUSED) })
+	if err := d.dial(healthy, "22"); err != nil {
 		t.Fatalf("SSH to %s, which has no fault: %v", healthy, err)
 	}
 	if now := d.qemus(vms); !slices.Equal(now, processes) {
@@ -125,7 +131,7 @@ func TestMemoryBudget(t *testing.T) {
 	// demand returns the daemons with the two jobs of each, and what their VMs
 	// are charged.
 	demand := func(t *testing.T, name string, limited bool) ([]*daemon, map[*daemon][]*job, func() int) {
-		needVMs(t)
+		suite(t)
 		partition := "/machine/" + name
 		makePartition(t, partition)
 		config := fmt.Sprintf("resource_partition = %q", partition)
@@ -133,7 +139,7 @@ func TestMemoryBudget(t *testing.T) {
 			config += fmt.Sprintf("\nlock_file = %q\nmemory_overhead_mib = %d\nmemory_budget_mib = { %q = %d }",
 				filepath.Join(t.TempDir(), "lock"), overheadMiB, partition, budgetMiB)
 		}
-		daemons := []*daemon{startDaemon(t, name+"-a-", 2, 0, config), startDaemon(t, name+"-b-", 2, 0, config)}
+		daemons := []*daemon{startDaemon(t, name+"-a-", 2, 0, extra{plugin: config}), startDaemon(t, name+"-b-", 2, 0, extra{plugin: config})}
 		jobs := map[*daemon][]*job{}
 		for range 2 {
 			for _, d := range daemons {
@@ -231,7 +237,7 @@ func (d *daemon) everRan() []string {
 
 func (d *daemon) guestAddress(vm string) string {
 	d.t.Helper()
-	for line := range strings.Lines(d.virshOutput("domifaddr", vm)) {
+	for line := range strings.Lines(virsh(d.t, "domifaddr", vm)) {
 		if f := strings.Fields(line); len(f) == 4 && f[2] == "ipv4" {
 			address, _, _ := strings.Cut(f[3], "/")
 			return address
@@ -241,9 +247,9 @@ func (d *daemon) guestAddress(vm string) string {
 	return ""
 }
 
-func (d *daemon) dialSSH(vm string) error {
+func (d *daemon) dial(vm, port string) error {
 	d.t.Helper()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(d.guestAddress(vm), "22"), callLimit)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(d.guestAddress(vm), port), callLimit)
 	if err != nil {
 		return err
 	}

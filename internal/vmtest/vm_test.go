@@ -39,7 +39,7 @@ const (
 
 // TestJob takes one job from GitHub's offer to a deleted VM.
 func TestJob(t *testing.T) {
-	d := startDaemon(t, "job-", 1, 0)
+	d := startDaemon(t, "job-", 1, 0, extra{})
 	j := d.github.queue()
 	vm := d.runnerOf(j)
 	if got := d.domains(); !slices.Equal(got, []string{vm}) {
@@ -57,7 +57,7 @@ func TestJob(t *testing.T) {
 // and an idle one. Both must live on, and forgehand must still delete and
 // create VMs. The plugin's connection is to virtproxyd, which stays open.
 func TestLibvirtRestart(t *testing.T) {
-	d := startDaemon(t, "restart-", 3, 1)
+	d := startDaemon(t, "restart-", 3, 1, extra{})
 	first := d.github.queue()
 	busy := d.runnerOf(first)
 	d.wait("a second VM to be ready and idle", vmLimit, func() bool {
@@ -118,8 +118,14 @@ type daemon struct {
 	exited  chan struct{}
 }
 
-// needVMs skips the test where it cannot run VMs.
-func needVMs(t *testing.T) (plugin, volume string) {
+// extra is configuration that only some tests need.
+type extra struct {
+	plugin string // more keys of plugin_config
+	ready  string // more commands for a VM that has booted
+}
+
+// suite returns the plugin and the base volume to test with.
+func suite(t *testing.T) (plugin, volume string) {
 	t.Helper()
 	plugin, volume = os.Getenv(pluginEnv), os.Getenv(volumeEnv)
 	if plugin == "" || volume == "" {
@@ -128,10 +134,9 @@ func needVMs(t *testing.T) (plugin, volume string) {
 	return plugin, volume
 }
 
-// startDaemon adds the lines in pluginConfig to the plugin's settings.
-func startDaemon(t *testing.T, prefix string, maxInstances, idle int, pluginConfig ...string) *daemon {
+func startDaemon(t *testing.T, prefix string, maxInstances, idle int, more extra) *daemon {
 	t.Helper()
-	plugin, volume := needVMs(t)
+	plugin, volume := suite(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "forgehand")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/forgehand").CombinedOutput(); err != nil {
@@ -142,7 +147,7 @@ func startDaemon(t *testing.T, prefix string, maxInstances, idle int, pluginConf
 		log: filepath.Join(dir, "forgehand.log"), exited: make(chan struct{}),
 	}
 
-	install := d.github.watchSSH() + " && mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n"
+	install := "mkdir -p /opt/actions-runner/bin && cd /opt/actions-runner/bin && cat > Runner.Listener <<'EOF' && chmod +x Runner.Listener\n" + runnerScript + "EOF\n" + more.ready
 	conf := filepath.Join(dir, "forgehand.toml")
 	if err := os.WriteFile(conf, fmt.Appendf(nil, `
 listen_address = %q
@@ -172,7 +177,7 @@ memory_mib = %d
 username = "root"
 [[scalesets.autoscaler.policy]]
 idle_count = %d
-`, d.address, d.github.appKey, plugin, maxInstances, install, volume, prefix, memoryMiB, strings.Join(pluginConfig, "\n"), idle), 0o600); err != nil {
+`, d.address, d.github.appKey, plugin, maxInstances, install, volume, prefix, memoryMiB, more.plugin, idle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -236,7 +241,10 @@ func (d *daemon) wait(what string, limit time.Duration, ok func() bool) {
 		}
 		select {
 		case <-d.exited:
-			d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			if !ok() {
+				d.t.Fatalf("forgehand exited while the test waited for %s", what)
+			}
+			return
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -252,6 +260,11 @@ func (d *daemon) runnerOf(j *job) string {
 
 func (d *daemon) finish(j *job) {
 	d.t.Helper()
+	// Told that a job ended before it saw the job run, forgehand keeps the VM
+	// for two more minutes.
+	d.wait(fmt.Sprintf("forgehand to see job %d run", j.id), limit, func() bool {
+		return strings.Contains(d.metrics(), fmt.Sprintf("forgehand_started_jobs_total{scaleset=\"vmtest\"} %d\n", d.github.started()))
+	})
 	d.github.finish(j)
 	d.wait(fmt.Sprintf("job %d to finish", j.id), limit, func() bool { return d.github.done(j) })
 }
@@ -306,7 +319,7 @@ func (d *daemon) volumes() []string {
 func (d *daemon) virsh(args ...string) []string {
 	d.t.Helper()
 	var names []string
-	for line := range strings.Lines(d.virshOutput(args...)) {
+	for line := range strings.Lines(virsh(d.t, args...)) {
 		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], d.prefix) {
 			names = append(names, f[0])
 		}
@@ -315,8 +328,8 @@ func (d *daemon) virsh(args ...string) []string {
 	return names
 }
 
-func (d *daemon) virshOutput(args ...string) string {
-	d.t.Helper()
+func virsh(t *testing.T, args ...string) string {
+	t.Helper()
 	var stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
@@ -324,7 +337,7 @@ func (d *daemon) virshOutput(args ...string) string {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		d.t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("virsh %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return string(out)
 }

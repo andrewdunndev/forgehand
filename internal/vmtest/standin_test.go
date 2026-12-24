@@ -54,8 +54,6 @@ type standIn struct {
 	messages []message
 	// broken runners exit with code 3 before they listen.
 	broken bool
-	// silent is the address of the guest that stops its SSH server.
-	silent string
 	// lastID numbers the runners and the messages.
 	lastID int
 }
@@ -129,12 +127,6 @@ func (g *standIn) breakRunners() {
 	g.broken = true
 }
 
-func (g *standIn) silence(guest string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.silent = guest
-}
-
 // declined reports whether the daemon has read the offer of j and left j.
 func (g *standIn) declined(j *job) bool {
 	g.mu.Lock()
@@ -150,6 +142,19 @@ func (g *standIn) runner(j *job) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return j.runner
+}
+
+// started counts the jobs that a runner took.
+func (g *standIn) started() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, j := range g.jobs {
+		if j.runner != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func (g *standIn) done(j *job) bool {
@@ -352,21 +357,8 @@ func (g *standIn) guests() http.Handler {
 		g.send(scaleset.JobCompleted{RunnerName: runner, Result: "succeeded", JobMessageBase: about(scaleset.MessageTypeJobCompleted, j)})
 		return true
 	})
-	mux.HandleFunc("GET /silence", func(w http.ResponseWriter, r *http.Request) {
-		guest, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if !g.hold(r, time.Hour, func() bool { return g.silent == guest }) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-	})
 	mux.HandleFunc("/", g.unknown)
 	return mux
-}
-
-// watchSSH is a command for a guest, which then stops its SSH server once
-// silent names it. Nothing outside the guest can do that: only the plugin has a
-// key to it.
-func (g *standIn) watchSSH() string {
-	return fmt.Sprintf(`systemd-run --quiet sh -c "curl -fsS http://${SSH_CONNECTION%%%% *}:%d/silence && systemctl stop sshd.socket sshd.service"`, g.guestPort)
 }
 
 func (g *standIn) unknown(w http.ResponseWriter, r *http.Request) {
