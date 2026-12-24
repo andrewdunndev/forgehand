@@ -98,6 +98,8 @@ vm-suite:
   timeout: 30m
   variables:
     PLUGIN_REF: main
+    # Up to 11 VMs at once.
+    VM_SIZE: medium
   retry:
     max: 1
     when: runner_system_failure
