@@ -35,7 +35,7 @@ dir = "/opt/actions-runner"
 [scalesets.autoscaler]
 # required: a fleeting plugin, as the OCI reference that fleeting-artifact
 # installed or a binary path. A bare name works only for a binary on PATH.
-plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
+plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.4"
 # required: the most VMs this scale set may hold at once. It counts this scale
 # set only: values add up across scale sets and gitlab-runner, and nothing caps
 # the host. For a host-wide cap, see the plugin's admit_command and memory_budget_mib.
@@ -104,7 +104,7 @@ idle_count = 0
 # dir = "/opt/actions-runner"
 #
 # [scalesets.autoscaler]
-# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
+# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.4"
 # max_instances = 2
 # instance_ready_command = "true"
 #
@@ -137,7 +137,7 @@ idle_count = 0
 # dir = "/opt/actions-runner"
 #
 # [scalesets.autoscaler]
-# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3"
+# plugin = "registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.4"
 # # at most the number of addresses in pci_devices
 # max_instances = 1
 # instance_ready_command = "true"
