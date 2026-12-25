@@ -38,7 +38,7 @@ It has run real GitHub jobs on libvirt VMs, including restarts and upgrades in m
 Set `VERSION` to the newest tag on the [releases page](https://gitlab.com/dunn.dev/forgehand/-/releases). These steps are for x86-64; there is an arm64 binary too.
 
 ```bash
-VERSION=v0.3.1
+VERSION=v0.4.0
 curl -fLO "https://gitlab.com/api/v4/projects/dunn.dev%2Fforgehand/packages/generic/forgehand/$VERSION/forgehand-linux-amd64"
 sudo install -m 0755 forgehand-linux-amd64 /usr/local/bin/forgehand
 ```
@@ -47,7 +47,7 @@ You can [check its signature](docs/operations.md#verify-a-release) first. Then i
 
 ```bash
 go install gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact@latest
-sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins "$(go env GOPATH)/bin/fleeting-artifact" install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.3
+sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins "$(go env GOPATH)/bin/fleeting-artifact" install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.4
 sudo chmod -R go+rX /usr/local/lib/fleeting
 ```
 
@@ -62,7 +62,7 @@ sudo chmod -R go+rX /usr/local/lib/fleeting
    curl -fLO "https://gitlab.com/dunn.dev/forgehand/-/raw/$VERSION/examples/forgehand.service"
    ```
 
-3. Edit `forgehand.toml`. Set `url` to your repository, and `client_id` and `installation_id` to the App's. Leave `private_key_path`: step 4 puts the key there. If the file has no `nwfilter` line, as in v0.3.1, add the [guest network lines](docs/configuration.md#guest-network).
+3. Edit `forgehand.toml`. Set `url` to your repository, and `client_id` and `installation_id` to the App's. Leave `private_key_path`: step 4 puts the key there.
 
 4. Create the service user and give it the files, with `app.pem` in the current directory. `fh` runs a command as that user.
 
