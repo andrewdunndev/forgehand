@@ -29,7 +29,7 @@ It has run real GitHub jobs on libvirt VMs, including restarts and upgrades in m
 
 ## What you need
 
-- An x86-64 Linux host with systemd, KVM and [libvirt](https://libvirt.org) running, with libvirt's `default` network started. These steps are for Fedora: `sudo dnf install libvirt qemu-kvm guestfs-tools golang`.
+- An x86-64 Linux host with systemd, KVM and [libvirt](https://libvirt.org) running, with libvirt's `default` network started. These steps are for Fedora: `sudo dnf install libvirt qemu-kvm guestfs-tools golang`, then restart the host, which starts libvirt and that network.
 - A [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with the repository permission **Administration: read and write** and the webhook off. Install it on the repository, then generate a private key and save it as `app.pem`.
 - Two values from the App: its **client ID** (not the App ID), and the **installation ID**, the number at the end of the installation's settings URL.
 
@@ -69,6 +69,7 @@ sudo chmod -R go+rX /usr/local/lib/fleeting
    ```bash
    sudo useradd --system --create-home --home-dir /var/srv/forgehand --groups libvirt forgehand
    sudo loginctl enable-linger forgehand
+   sudo systemctl start user@$(id -u forgehand).service
    fh() { sudo -u forgehand XDG_RUNTIME_DIR=/run/user/$(id -u forgehand) "$@"; }
    fh mkdir -p /var/srv/forgehand/.config/forgehand /var/srv/forgehand/.config/systemd/user
    sudo install -o forgehand -m 0600 forgehand.toml app.pem /var/srv/forgehand/.config/forgehand/
