@@ -16,6 +16,8 @@ Email **andrew@dunn.dev** with the subject line `[SECURITY] forgehand`. Include:
 I will acknowledge receipt within seven days, then aim to ship a fix or agree a
 disclosure date within thirty days. Please do not open a public issue first.
 
+Until 1.0, only the latest release gets security fixes.
+
 ## In scope
 
 - Leaking the App private key, the guest SSH key or a just-in-time runner
