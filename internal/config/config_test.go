@@ -139,19 +139,19 @@ func TestParseRejects(t *testing.T) {
 	}{
 		{"capacity_per_instance", func(s string) string {
 			return strings.Replace(s, "max_instances = 2", "max_instances = 2\n  capacity_per_instance = 2", 1)
-		}, "scalesets.autoscaler.capacity_per_instance: forgehand runs one JIT runner per VM; remove this key"},
+		}, "scalesets[0].autoscaler.capacity_per_instance: forgehand runs one JIT runner per VM; remove this key"},
 		{"max_use_count", func(s string) string {
 			return strings.Replace(s, "max_instances = 2", "max_instances = 2\n  max_use_count = 1", 1)
-		}, "scalesets.autoscaler.max_use_count: forgehand runs one JIT runner per VM; remove this key"},
+		}, "scalesets[0].autoscaler.max_use_count: forgehand runs one JIT runner per VM; remove this key"},
 		{"password", func(s string) string {
 			return strings.Replace(s, "username = \"runner\"", "username = \"runner\"\n    password = \"pw\"", 1)
-		}, "scalesets.autoscaler.connector_config.password: secrets reach forgehand only as key files"},
+		}, "scalesets[0].autoscaler.connector_config.password: secrets reach forgehand only as key files"},
 		{"runner_group", func(s string) string {
 			return strings.Replace(s, "labels = ", "runner_group = \"Default\"\nlabels = ", 1)
 		}, "runner_group: unknown key"},
 		{"delete_instances_on_shutdown", func(s string) string {
 			return strings.Replace(s, "max_instances = 2", "max_instances = 2\n  delete_instances_on_shutdown = true", 1)
-		}, "scalesets.autoscaler.delete_instances_on_shutdown: forgehand always deletes the VMs when it stops; remove this key"},
+		}, "scalesets[0].autoscaler.delete_instances_on_shutdown: forgehand always deletes the VMs when it stops; remove this key"},
 		{"idle_runner_timeout", func(s string) string {
 			return strings.Replace(s, "idle_timeout", "idle_runner_timeout", 1)
 		}, "idle_runner_timeout: unknown key"},
@@ -163,7 +163,7 @@ func TestParseRejects(t *testing.T) {
 		}, "runner timeouts must be positive"},
 		{"shutdown_timeout string", func(s string) string {
 			return strings.Replace(s, "shutdown_timeout = 30", `shutdown_timeout = "30s"`, 1)
-		}, "shutdown_timeout is integer seconds, for example 30; got 30s"},
+		}, "shutdown_timeout: use integer seconds, for example 30; got 30s"},
 		{"shutdown_timeout zero", func(s string) string { return strings.Replace(s, "shutdown_timeout = 30", "shutdown_timeout = 0", 1) }, "shutdown_timeout: must be positive"},
 		{"no scalesets", func(string) string { return `log_level = "info"` }, "at least one [[scalesets]]"},
 		{"no name", func(s string) string { return strings.Replace(s, `name = "example"`, "", 1) }, "name is required"},
@@ -206,6 +206,72 @@ func TestParseRejects(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error %q does not contain %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseReportsEveryError(t *testing.T) {
+	second := strings.Replace(valid[strings.Index(valid, "[[scalesets]]"):], `"example"`, `"second"`, 1)
+	tests := []struct {
+		name  string
+		edits []string // pairs: old, new
+		want  []string
+	}{
+		{"unknown key, duration, log level and url", []string{
+			`log_level = "info"`, `log_level = "loud"`,
+			`listen_address = `, "metrics = true\nlisten_address = ",
+			`listen_timeout = "3m"`, `listen_timeout = 180`,
+			`https://github.com/owner/repo`, `https://example.com/owner/repo`,
+		}, []string{
+			`metrics: unknown key; remove it`,
+			`scalesets[0].runner.listen_timeout: got 180; use a string such as "3m"`,
+			`log_level "loud" is not one of trace, debug, info, warn, error`,
+			`scalesets[0] "example": url must be https://github.com/<owner>/<repo>`,
+		}},
+		{"wrong types in every kind of table", []string{
+			`shutdown_timeout = 30`, `shutdown_timeout = "30s"`,
+			`failure_threshold = 3`, `failure_threshold = "three"`,
+			`timeout = "10m"`, "timeout = \"soon\"\n    password = \"pw\"",
+			`idle_count = 0`, "idle_count = true\n  periods = [\"every day\"]",
+		}, []string{
+			`scalesets[0].autoscaler.connector_config.password: secrets reach forgehand only as key files; remove this key and use key_path`,
+			`scalesets[0].autoscaler.connector_config.timeout: invalid duration "soon"; use a string such as "3m"`,
+			`scalesets[0].autoscaler.failure_threshold: incompatible types: TOML value has type string; destination has type integer`,
+			`scalesets[0].autoscaler.policy[0].idle_count: incompatible types: TOML value has type bool; destination has type integer`,
+			`shutdown_timeout: use integer seconds, for example 30; got 30s`,
+			`scalesets[0] "example": autoscaler.policy[0]: `,
+		}},
+		{"two scale sets", []string{
+			`idle_timeout = "5m"`, `idle_timeout = 300`,
+			`idle_count = 0` + "\n", "idle_count = 0\n" + strings.Replace(second, `plugin = "fleeting-plugin-static"`, `plugins = "x"`, 1),
+		}, []string{
+			`scalesets[0].runner.idle_timeout: got 300; use a string such as "3m"`,
+			`scalesets[1].autoscaler.plugins: unknown key; remove it`,
+			`scalesets[1] "second": autoscaler.plugin is required`,
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := valid
+			for i := 0; i < len(tt.edits); i += 2 {
+				if !strings.Contains(config, tt.edits[i]) {
+					t.Fatalf("%q is not in the fixture", tt.edits[i])
+				}
+				config = strings.Replace(config, tt.edits[i], tt.edits[i+1], 1)
+			}
+			_, err := Parse([]byte(config))
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			lines := strings.Split(err.Error(), "\n")
+			if len(lines) != len(tt.want) {
+				t.Fatalf("got %d errors, want %d:\n%v", len(lines), len(tt.want), err)
+			}
+			for i, want := range tt.want {
+				if !strings.HasPrefix(lines[i], want) {
+					t.Errorf("error %d = %q, want %q", i, lines[i], want)
+				}
 			}
 		})
 	}

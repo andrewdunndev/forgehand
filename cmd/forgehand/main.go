@@ -91,12 +91,7 @@ func execute(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	level := hclog.LevelFromString(cfg.LogLevel)
-	if level == hclog.NoLevel {
-		_, _ = fmt.Fprintf(stderr, "forgehand: log_level %q is not one of trace, debug, info, warn, error\n", cfg.LogLevel)
-		return 1
-	}
-	log := hclog.New(&hclog.LoggerOptions{Name: "forgehand", Level: level, Output: stderr})
+	log := hclog.New(&hclog.LoggerOptions{Name: "forgehand", Level: hclog.LevelFromString(cfg.LogLevel), Output: stderr})
 	d := newDaemon(cfg, realDeps(), log)
 
 	switch args[0] {
