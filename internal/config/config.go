@@ -205,14 +205,14 @@ func decodeTable(md *toml.MetaData, raw map[string]toml.Primitive, table reflect
 		case field.Kind() == reflect.Struct:
 			var sub map[string]toml.Primitive
 			if err = md.PrimitiveDecode(raw[key], &sub); err == nil {
-				errs = append(errs, decodeTable(md, sub, field, path+".")...)
+				errs = append(errs, decodeSubtable(md, sub, field, path)...)
 			}
 		case field.Kind() == reflect.Slice && field.Type().Elem().Kind() == reflect.Struct:
 			var subs []map[string]toml.Primitive
 			if err = md.PrimitiveDecode(raw[key], &subs); err == nil {
 				field.Set(reflect.MakeSlice(field.Type(), len(subs), len(subs)))
 				for i, sub := range subs {
-					errs = append(errs, decodeTable(md, sub, field.Index(i), fmt.Sprintf("%s[%d].", path, i))...)
+					errs = append(errs, decodeSubtable(md, sub, field.Index(i), fmt.Sprintf("%s[%d]", path, i))...)
 				}
 			}
 		default:
@@ -231,6 +231,15 @@ func decodeTable(md *toml.MetaData, raw map[string]toml.Primitive, table reflect
 		}
 	}
 	return errs
+}
+
+// decodeSubtable refuses a value that is not a table: the library decodes one
+// into a nil map without an error.
+func decodeSubtable(md *toml.MetaData, raw map[string]toml.Primitive, table reflect.Value, path string) []error {
+	if raw == nil {
+		return []error{fmt.Errorf("%s: must be a table", path)}
+	}
+	return decodeTable(md, raw, table, path+".")
 }
 
 // fieldByKey ignores case when no field has the exact key, as toml.Decode does.

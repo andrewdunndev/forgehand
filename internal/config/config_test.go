@@ -211,6 +211,25 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
+func TestParseRefusesWhatIsNotATable(t *testing.T) {
+	const top = "log_level = \"info\"\n"
+	tests := map[string]string{
+		`scalesets[0].runner: must be a table`:                      "[[scalesets]]\nrunner = 5\n",
+		`scalesets[0].autoscaler.connector_config: must be a table`: "[[scalesets]]\n[[scalesets.autoscaler.connector_config]]\nusername = \"ci\"\n",
+		`scalesets[0].autoscaler.scale_throttle: must be a table`:   "[[scalesets]]\n[scalesets.autoscaler]\nscale_throttle = []\n",
+		`scalesets[0].autoscaler.policy[0]: must be a table`:        "[[scalesets]]\n[scalesets.autoscaler]\npolicy = [5]\n",
+	}
+	for want, config := range tests {
+		if _, err := Parse([]byte(top + config)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse(%q) = %v; want %q", config, err, want)
+		}
+	}
+	empty := top + "[[scalesets]]\n[scalesets.autoscaler.scale_throttle]\n"
+	if _, err := Parse([]byte(empty)); err != nil && strings.Contains(err.Error(), "must be a table") {
+		t.Errorf("an empty table is refused: %v", err)
+	}
+}
+
 func TestParseReportsEveryError(t *testing.T) {
 	second := strings.Replace(valid[strings.Index(valid, "[[scalesets]]"):], `"example"`, `"second"`, 1)
 	tests := []struct {
