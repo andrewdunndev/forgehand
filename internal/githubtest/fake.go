@@ -1,4 +1,5 @@
-package github
+// Package githubtest has a fake GitHub API for tests.
+package githubtest
 
 import (
 	"context"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/google/uuid"
+
+	"gitlab.com/dunn.dev/forgehand/internal/github"
 )
 
 // Fake is an in-memory API for tests. It has no delete call for scale sets, so
@@ -34,7 +37,7 @@ type Fake struct {
 	nextID   int
 }
 
-var _ API = (*Fake)(nil)
+var _ github.API = (*Fake)(nil)
 
 func NewFake() *Fake {
 	return &Fake{
@@ -65,7 +68,7 @@ func (f *Fake) CreateRunnerScaleSet(_ context.Context, set *scaleset.RunnerScale
 	return &created, nil
 }
 
-func (f *Fake) MessageSessionClient(_ context.Context, _ int, owner string) (Session, error) {
+func (f *Fake) MessageSessionClient(_ context.Context, _ int, owner string) (github.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Owners = append(f.Owners, owner)
@@ -140,7 +143,7 @@ type FakeSession struct {
 	CloseDelay time.Duration
 }
 
-var _ Session = (*FakeSession)(nil)
+var _ github.Session = (*FakeSession)(nil)
 
 func (s *FakeSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
 	s.mu.Lock()

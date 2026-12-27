@@ -12,7 +12,7 @@ import (
 	"github.com/actions/scaleset"
 	"github.com/hashicorp/go-hclog"
 
-	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 )
 
 func TestSweeperGivesUpSayingWhatIsLeft(t *testing.T) {
@@ -30,7 +30,7 @@ func TestSweeperGivesUpSayingWhatIsLeft(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				api := github.NewFake()
+				api := githubtest.NewFake()
 				if !tc.absent {
 					api.Runners["old-vm"] = &scaleset.RunnerReference{ID: 1, Name: "old-vm"}
 				}

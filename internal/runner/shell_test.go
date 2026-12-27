@@ -17,8 +17,8 @@ import (
 	"gitlab.com/gitlab-org/fleeting/fleeting/connector"
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
-	"gitlab.com/dunn.dev/forgehand/internal/fleet"
-	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 )
 
 // shellGuest serves sessions by running the scripts with the local sh against
@@ -129,7 +129,7 @@ func runShell(t *testing.T, g *shellGuest, hl *hookLog) (int, error) {
 }
 
 func shellRunner(g *shellGuest) *Runner {
-	r := newRunner(github.NewFake())
+	r := newRunner(githubtest.NewFake())
 	r.dir = g.dir
 	r.lostWindow = 5 * time.Second
 	r.pollInterval = 50 * time.Millisecond
@@ -267,7 +267,7 @@ func TestGuardNeedsNoDaemon(t *testing.T) {
 	r := guardedRunner(g)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	if _, err := r.Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", (&hookLog{}).hooks()); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := r.Run(ctx, &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", (&hookLog{}).hooks()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want the daemon gone while the listener is idle", err)
 	}
 	g.wantNothingRunning(t)
@@ -297,7 +297,7 @@ func TestGuardWaitsForTheDaemonsTimeoutsFirst(t *testing.T) {
 	r := New(config.Runner{
 		ListenTimeout: config.Duration(3 * time.Minute),
 		IdleTimeout:   config.Duration(7 * time.Minute),
-	}, false, github.NewFake(), 1, nil)
+	}, false, githubtest.NewFake(), 1, nil)
 	if want := 15 * time.Minute; r.guardAfter != want {
 		t.Errorf("guard after %s, want %s: both timeouts and the margin", r.guardAfter, want)
 	}

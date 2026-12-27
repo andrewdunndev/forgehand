@@ -17,7 +17,8 @@ import (
 	"github.com/hashicorp/go-hclog"
 
 	"gitlab.com/dunn.dev/forgehand/internal/fleet"
-	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 )
 
 type clock struct {
@@ -55,7 +56,7 @@ func (l *eventLog) list() []string {
 }
 
 type loggedRegistry struct {
-	*github.Fake
+	*githubtest.Fake
 	log *eventLog
 }
 
@@ -66,7 +67,7 @@ func (r loggedRegistry) RemoveRunner(ctx context.Context, id int64) error {
 }
 
 type loggedFleet struct {
-	*fleet.Fake
+	*fleettest.Fake
 	log *eventLog
 }
 
@@ -88,7 +89,7 @@ type run struct {
 // fakeRunner mints a JIT config as the real runner does, then waits for the
 // test to drive the process.
 type fakeRunner struct {
-	api  *github.Fake
+	api  *githubtest.Fake
 	mu   sync.Mutex
 	runs map[string]*run
 	// attached holds the runs that followed an adopted runner.
@@ -97,7 +98,7 @@ type fakeRunner struct {
 	diag       string
 	diagCalls  int
 	releasedAt int
-	fl         *fleet.Fake
+	fl         *fleettest.Fake
 }
 
 func (f *fakeRunner) Run(ctx context.Context, _ fleet.Instance, name string, h Hooks) (int, error) {
@@ -154,9 +155,9 @@ type rig struct {
 	t       *testing.T
 	s       *Scaler
 	clk     *clock
-	api     *github.Fake
-	session *github.FakeSession
-	fl      *fleet.Fake
+	api     *githubtest.Fake
+	session *githubtest.FakeSession
+	fl      *fleettest.Fake
 	rn      *fakeRunner
 	log     *eventLog
 	out     *syncWriter
@@ -186,8 +187,8 @@ func (l *reasonLog) list() []string {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	api := github.NewFake()
-	fl := fleet.NewFake(fleet.Options{})
+	api := githubtest.NewFake()
+	fl := fleettest.NewFake(fleet.Options{})
 	log := &eventLog{}
 	out := &syncWriter{}
 	rn := &fakeRunner{api: api, runs: map[string]*run{}, attached: map[string]*run{}, fl: fl}
@@ -307,7 +308,7 @@ func (r *rig) boot(name string) {
 	r.t.Helper()
 	r.waitFor("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
 	key := r.fl.Waiting()[0]
-	if !r.fl.Grant(key, &fleet.FakeInstance{ID: name}) {
+	if !r.fl.Grant(key, &fleettest.FakeInstance{ID: name}) {
 		r.t.Fatalf("grant %s", key)
 	}
 	r.waitFor("runner "+name, func() bool { return r.rn.get(name) != nil })
@@ -521,7 +522,7 @@ func TestJitErrorFailsStartingSlot(t *testing.T) {
 	r.api.SetJitErr(errors.New("404 installation: the App must be installed on the repo"))
 	r.assigned(1)
 	r.waitFor("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
-	r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: "vm-1"})
+	r.fl.Grant(r.fl.Waiting()[0], &fleettest.FakeInstance{ID: "vm-1"})
 	r.wantState("vm-1", Failed)
 	r.wantReleased(1)
 	wantReasons(t, r, "runner_start")
@@ -1162,7 +1163,7 @@ func TestDrainStopsAcquiringJobs(t *testing.T) {
 func (r *rig) grantOccupied(name string) {
 	r.t.Helper()
 	r.waitFor("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
-	r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: name})
+	r.fl.Grant(r.fl.Waiting()[0], &fleettest.FakeInstance{ID: name})
 }
 
 func TestRunnerExistsDoesNotCountTowardBreaker(t *testing.T) {
@@ -1241,7 +1242,7 @@ func (r *rig) restore(key, name string) {
 
 func (r *rig) restoreUnregistered(key, name string) {
 	r.t.Helper()
-	r.fl.Restore(key, &fleet.FakeInstance{ID: name})
+	r.fl.Restore(key, &fleettest.FakeInstance{ID: name})
 	r.scale(nil)
 	r.waitFor("a follower on "+name, func() bool { return r.rn.follower(name) != nil })
 }
@@ -1431,12 +1432,12 @@ func TestNothingSpawnsUntilTheRestoreIsOver(t *testing.T) {
 
 func TestSlotKeysNeverMeetARestoredKey(t *testing.T) {
 	spawn := func(restored string) string {
-		api := github.NewFake()
-		fl := fleet.NewFake(fleet.Options{})
+		api := githubtest.NewFake()
+		fl := fleettest.NewFake(fleet.Options{})
 		s := New(Config{MaxInstances: 1, InstanceAcquireTimeout: time.Hour}, api.Session, api, fl, &fakeRunner{api: api, runs: map[string]*run{}, attached: map[string]*run{}, fl: fl})
 		t.Cleanup(func() { _ = s.Stop(context.Background()) })
 		if restored != "" {
-			fl.Restore(restored, &fleet.FakeInstance{ID: "vm-0"})
+			fl.Restore(restored, &fleettest.FakeInstance{ID: "vm-0"})
 		}
 		if err := s.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{Statistics: stats(2)}); err != nil {
 			t.Fatal(err)
@@ -1614,7 +1615,7 @@ func TestStoppedScalerAdoptsNothing(t *testing.T) {
 	if err := r.s.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
+	r.fl.Restore("old-1", &fleettest.FakeInstance{ID: "vm-1"})
 	r.scale(nil)
 	r.advance(time.Second)
 	if got := r.live(); got != 0 {
@@ -1745,8 +1746,8 @@ func TestRepeatedRestoredKeyAdoptsOnlyTheFirst(t *testing.T) {
 	if _, err := r.api.GenerateJitRunnerConfig(context.Background(), "vm-1", 1); err != nil {
 		t.Fatal(err)
 	}
-	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
-	r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-2"})
+	r.fl.Restore("old-1", &fleettest.FakeInstance{ID: "vm-1"})
+	r.fl.Restore("old-1", &fleettest.FakeInstance{ID: "vm-2"})
 	r.scale(nil)
 	r.waitFor("a follower on vm-1", func() bool { return r.rn.follower("vm-1") != nil })
 	r.waitFor("the repeat to be logged", func() bool {
@@ -1970,13 +1971,13 @@ func TestReapingAndAdoptedJobsAreNotWaiting(t *testing.T) {
 // lateFleet grants every Acquire only once the gate opens, even one whose
 // context has ended, as a VM can come up at the moment its slot is cancelled.
 type lateFleet struct {
-	*fleet.Fake
+	*fleettest.Fake
 	gate chan struct{}
 }
 
 func (f lateFleet) Acquire(context.Context, string) (fleet.Instance, error) {
 	<-f.gate
-	return &fleet.FakeInstance{ID: "late"}, nil
+	return &fleettest.FakeInstance{ID: "late"}, nil
 }
 
 func TestVMGrantedToACancelledSlotIsReleased(t *testing.T) {
