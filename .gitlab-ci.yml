@@ -20,6 +20,8 @@ workflow:
 stages:
   - lint
   - test
+  - verdict
+  - automerge-gate
   - build
   - package
   - release
@@ -30,6 +32,11 @@ variables:
 include:
   - component: gitlab.com/dunn.dev/pipeline/go-lint@7
   - component: gitlab.com/dunn.dev/pipeline/go-audit@7
+  - component: gitlab.com/dunn.dev/pipeline/osv-verdict@7
+  - component: gitlab.com/dunn.dev/pipeline/automerge-gate@7
+    inputs:
+      stage: automerge-gate
+      required-checks: "osv"
   - component: gitlab.com/dunn.dev/pipeline/reference-check@7
     inputs:
       reference_ref: main
