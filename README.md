@@ -38,7 +38,7 @@ It has run real GitHub jobs on libvirt VMs, including restarts and upgrades in m
 Set `VERSION` to the newest tag on the [releases page](https://gitlab.com/dunn.dev/forgehand/-/releases). These steps are for x86-64; there is an arm64 binary too.
 
 ```bash
-VERSION=v0.4.0
+VERSION=v0.4.1
 curl -fLO "https://gitlab.com/api/v4/projects/dunn.dev%2Fforgehand/packages/generic/forgehand/$VERSION/forgehand-linux-amd64"
 sudo install -m 0755 forgehand-linux-amd64 /usr/local/bin/forgehand
 ```
