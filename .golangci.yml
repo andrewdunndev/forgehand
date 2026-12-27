@@ -1,0 +1,56 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      # Imports point one way: config <- fleet <- scaler <- runner <- cmd, and
+      # github takes only config. In each rule the longer path wins.
+      rules:
+        config:
+          list-mode: lax
+          files: ["**/internal/config/*.go"]
+          deny: &internal
+            - pkg: gitlab.com/dunn.dev/forgehand/internal
+              desc: "not in this package's layer; see .golangci.yml"
+        fleet:
+          list-mode: lax
+          files: ["**/internal/fleet/*.go"]
+          allow: [gitlab.com/dunn.dev/forgehand/internal/config]
+          deny: *internal
+        github:
+          list-mode: lax
+          files: ["**/internal/github/*.go", "!$test"]
+          allow: [gitlab.com/dunn.dev/forgehand/internal/config]
+          deny: *internal
+        # scaler also imports github.com/actions/scaleset, GitHub's client, for
+        # its message types.
+        scaler:
+          list-mode: lax
+          files: ["**/internal/scaler/*.go", "!$test"]
+          allow:
+            - gitlab.com/dunn.dev/forgehand/internal/config
+            - gitlab.com/dunn.dev/forgehand/internal/fleet
+          deny: *internal
+        runner:
+          list-mode: lax
+          files: ["**/internal/runner/*.go", "!$test"]
+          allow:
+            - gitlab.com/dunn.dev/forgehand/internal/config
+            - gitlab.com/dunn.dev/forgehand/internal/fleet
+            - gitlab.com/dunn.dev/forgehand/internal/scaler
+          deny: *internal
+        github-client:
+          list-mode: lax
+          files: ["**/internal/config/*.go", "**/internal/fleet/*.go"]
+          deny:
+            - pkg: github.com/actions/scaleset
+              desc: config and fleet know nothing of GitHub
+        fakes:
+          list-mode: lax
+          files: ["$all", "!$test"]
+          deny:
+            - pkg: gitlab.com/dunn.dev/forgehand/internal/fleettest
+              desc: fakes are for tests
+            - pkg: gitlab.com/dunn.dev/forgehand/internal/githubtest
+              desc: fakes are for tests
