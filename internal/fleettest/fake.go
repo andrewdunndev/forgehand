@@ -1,13 +1,16 @@
-package fleet
+// Package fleettest has a fake fleet for tests.
+package fleettest
 
 import (
 	"context"
 	"sync"
 
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
+
+	"gitlab.com/dunn.dev/forgehand/internal/fleet"
 )
 
-// FakeInstance is the Instance a Fake grants.
+// FakeInstance is the fleet.Instance a Fake grants.
 type FakeInstance struct {
 	ID      string
 	Info    provider.ConnectInfo
@@ -22,32 +25,32 @@ func (i *FakeInstance) InstanceConnectInfo(context.Context) (provider.ConnectInf
 
 type pending struct {
 	key string
-	ch  chan Instance
+	ch  chan fleet.Instance
 }
 
-// Fake is a Fleet whose Acquire calls block until a test grants them.
+// Fake is a fleet.Fleet whose Acquire calls block until a test grants them.
 type Fake struct {
-	opts Options
+	opts fleet.Options
 
 	mu       sync.Mutex
 	waiting  []*pending
-	held     map[string]Instance
+	held     map[string]fleet.Instance
 	released []string
 	down     bool
 	deleting chan struct{}
 
 	restoring bool
-	adopted   []Adopted
+	adopted   []fleet.Adopted
 }
 
-var _ Fleet = (*Fake)(nil)
+var _ fleet.Fleet = (*Fake)(nil)
 
-func NewFake(opts Options) *Fake {
-	return &Fake{opts: opts, held: map[string]Instance{}}
+func NewFake(opts fleet.Options) *Fake {
+	return &Fake{opts: opts, held: map[string]fleet.Instance{}}
 }
 
-func (f *Fake) Acquire(ctx context.Context, key string) (Instance, error) {
-	p := &pending{key: key, ch: make(chan Instance, 1)}
+func (f *Fake) Acquire(ctx context.Context, key string) (fleet.Instance, error) {
+	p := &pending{key: key, ch: make(chan fleet.Instance, 1)}
 	f.mu.Lock()
 	f.waiting = append(f.waiting, p)
 	f.mu.Unlock()
@@ -86,7 +89,7 @@ func (f *Fake) Waiting() []string {
 
 // Grant satisfies the blocked Acquire for key with inst. It reports whether
 // one was waiting.
-func (f *Fake) Grant(key string, inst Instance) bool {
+func (f *Fake) Grant(key string, inst fleet.Instance) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i, w := range f.waiting {
@@ -101,7 +104,7 @@ func (f *Fake) Grant(key string, inst Instance) bool {
 }
 
 // Held returns the instance currently granted for key.
-func (f *Fake) Held(key string) (Instance, bool) {
+func (f *Fake) Held(key string) (fleet.Instance, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	inst, ok := f.held[key]
@@ -151,14 +154,14 @@ func (f *Fake) SetRestoring(restoring bool) {
 
 // Restore queues an acquisition from an earlier run for the next Restored
 // call. The instance counts as held until it is released.
-func (f *Fake) Restore(key string, inst Instance) {
+func (f *Fake) Restore(key string, inst fleet.Instance) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.held[key] = inst
-	f.adopted = append(f.adopted, Adopted{Key: key, Instance: inst})
+	f.adopted = append(f.adopted, fleet.Adopted{Key: key, Instance: inst})
 }
 
-func (f *Fake) Restored() ([]Adopted, bool) {
+func (f *Fake) Restored() ([]fleet.Adopted, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.adopted

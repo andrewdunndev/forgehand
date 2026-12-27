@@ -19,6 +19,7 @@ import (
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 )
 
 func TestExecuteUsage(t *testing.T) {
@@ -143,7 +144,7 @@ func TestCheck(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("new set", func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		var out bytes.Buffer
 		if err := checkDaemon(t, api, nil).check(ctx, &out); err != nil {
 			t.Fatal(err)
@@ -161,7 +162,7 @@ func TestCheck(t *testing.T) {
 	})
 
 	t.Run("existing set", func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		api.Sets["example"] = &scaleset.RunnerScaleSet{ID: 9, Labels: []scaleset.Label{{Name: "self-hosted"}, {Name: "example"}}, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}
 		var out bytes.Buffer
 		if err := checkDaemon(t, api, nil).check(ctx, &out); err != nil || !strings.Contains(out.String(), "scale set 9 exists") {
@@ -171,13 +172,13 @@ func TestCheck(t *testing.T) {
 
 	t.Run("keyless connector_config", func(t *testing.T) {
 		noKey := func(s *config.ScaleSet) { s.Autoscaler.ConnectorConfig.KeyPath = "" }
-		if err := checkDaemon(t, github.NewFake(), nil, noKey).check(ctx, &bytes.Buffer{}); err != nil {
+		if err := checkDaemon(t, githubtest.NewFake(), nil, noKey).check(ctx, &bytes.Buffer{}); err != nil {
 			t.Errorf("err = %v", err)
 		}
 	})
 
 	t.Run("label drift", func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		api.Sets["example"] = &scaleset.RunnerScaleSet{ID: 9, Labels: []scaleset.Label{{Name: "example"}}}
 		if err := checkDaemon(t, api, nil).check(ctx, &bytes.Buffer{}); !errors.Is(err, github.ErrLabelDrift) {
 			t.Errorf("err = %v", err)
@@ -185,7 +186,7 @@ func TestCheck(t *testing.T) {
 	})
 
 	t.Run("self-update allowed", func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		api.Sets["example"] = &scaleset.RunnerScaleSet{ID: 9, Labels: []scaleset.Label{{Name: "self-hosted"}, {Name: "example"}}}
 		err := checkDaemon(t, api, nil).check(ctx, &bytes.Buffer{})
 		if !errors.Is(err, github.ErrUpdateEnabled) || !strings.Contains(err.Error(), "rename the scale set") || strings.Contains(err.Error(), "client_id") {
@@ -194,7 +195,7 @@ func TestCheck(t *testing.T) {
 	})
 
 	t.Run("auth failure names the next action", func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		api.GetScaleSetErr = errors.New("404 installation not found")
 		err := checkDaemon(t, api, nil).check(ctx, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), "App is installed on https://github.com/example/Example") {
@@ -221,7 +222,7 @@ func TestCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := checkDaemon(t, github.NewFake(), nil, tc.edit).check(ctx, &out)
+			err := checkDaemon(t, githubtest.NewFake(), nil, tc.edit).check(ctx, &out)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want one containing %q", err, tc.want)
 			}
@@ -232,7 +233,7 @@ func TestCheck(t *testing.T) {
 	}
 
 	t.Run("plugin not found names the next action", func(t *testing.T) {
-		d := checkDaemon(t, github.NewFake(), nil)
+		d := checkDaemon(t, githubtest.NewFake(), nil)
 		d.deps.lookPlugin = func(string) (string, error) { return "", errors.New("not found") }
 		var out bytes.Buffer
 		err := d.check(ctx, &out)
@@ -288,7 +289,7 @@ func TestReapWarning(t *testing.T) {
 				}
 			}
 
-			d := checkDaemon(t, github.NewFake(), nil, edit)
+			d := checkDaemon(t, githubtest.NewFake(), nil, edit)
 			second := d.cfg.ScaleSets[0]
 			second.Name = "second"
 			d.cfg.ScaleSets = append(d.cfg.ScaleSets, second)

@@ -3,13 +3,17 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"github.com/hashicorp/go-hclog"
 	"gitlab.com/gitlab-org/fleeting/taskscaler/cron"
 )
 
@@ -39,7 +43,7 @@ type Seconds int
 func (s *Seconds) UnmarshalTOML(v any) error {
 	n, ok := v.(int64)
 	if !ok {
-		return fmt.Errorf("shutdown_timeout is integer seconds, for example 30; got %v", v)
+		return fmt.Errorf("use integer seconds, for example 30; got %v", v)
 	}
 	*s = Seconds(n)
 	return nil
@@ -155,17 +159,16 @@ func Parse(data []byte) (*Config, error) {
 		ShutdownTimeout: defaultShutdownTimeout,
 	}
 
-	md, err := toml.Decode(string(data), cfg)
+	raw := map[string]toml.Primitive{}
+	md, err := toml.Decode(string(data), &raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := undecodedError(md.Undecoded()); err != nil {
-		return nil, err
-	}
+	errs := decodeTable(&md, raw, reflect.ValueOf(cfg).Elem(), "")
 	for i := range cfg.ScaleSets {
 		cfg.ScaleSets[i].setDefaults()
 	}
-	if err := cfg.validate(); err != nil {
+	if err := errors.Join(append(errs, cfg.validate())...); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -183,25 +186,75 @@ func (s *ScaleSet) setDefaults() {
 	}
 }
 
-func undecodedError(keys []toml.Key) error {
+// decodeTable decodes each key of a table on its own, because toml.Decode stops
+// at the first value it cannot use. at is the path of the table, dot included.
+func decodeTable(md *toml.MetaData, raw map[string]toml.Primitive, table reflect.Value, at string) []error {
 	var errs []error
-	for _, k := range keys {
-		if inPluginConfig(k) {
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		field, path := fieldByKey(table, key), at+key
+		if !field.IsValid() {
+			msg, ok := rejectedKeys[key]
+			if !ok {
+				msg = "unknown key; remove it"
+			}
+			errs = append(errs, fmt.Errorf("%s: %s", path, msg))
 			continue
 		}
-		if msg, ok := rejectedKeys[k[len(k)-1]]; ok {
-			errs = append(errs, fmt.Errorf("%s: %s", k, msg))
-			continue
+		var err error
+		switch {
+		case field.Kind() == reflect.Struct:
+			var sub map[string]toml.Primitive
+			if err = md.PrimitiveDecode(raw[key], &sub); err == nil {
+				errs = append(errs, decodeSubtable(md, sub, field, path)...)
+			}
+		case field.Kind() == reflect.Slice && field.Type().Elem().Kind() == reflect.Struct:
+			var subs []map[string]toml.Primitive
+			if err = md.PrimitiveDecode(raw[key], &subs); err == nil {
+				field.Set(reflect.MakeSlice(field.Type(), len(subs), len(subs)))
+				for i, sub := range subs {
+					errs = append(errs, decodeSubtable(md, sub, field.Index(i), fmt.Sprintf("%s[%d]", path, i))...)
+				}
+			}
+		default:
+			value := reflect.New(field.Type())
+			if err = md.PrimitiveDecode(raw[key], value.Interface()); err == nil {
+				field.Set(value.Elem())
+			}
 		}
-		errs = append(errs, fmt.Errorf("%s: unknown key; remove it", k))
+		if err != nil {
+			// The library's prefix gives the line of the last scale set that has the key.
+			_, msg, ok := strings.Cut(err.Error(), "): ")
+			if !ok {
+				msg = err.Error()
+			}
+			errs = append(errs, fmt.Errorf("%s: %s", path, msg))
+		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
-// plugin_config belongs to the plugin; tables nested in it decode into the
-// map but are still reported as undecoded.
-func inPluginConfig(k toml.Key) bool {
-	return len(k) > 3 && k[0] == "scalesets" && k[1] == "autoscaler" && k[2] == "plugin_config"
+// decodeSubtable refuses a value that is not a table: the library decodes one
+// into a nil map without an error.
+func decodeSubtable(md *toml.MetaData, raw map[string]toml.Primitive, table reflect.Value, path string) []error {
+	if raw == nil {
+		return []error{fmt.Errorf("%s: must be a table", path)}
+	}
+	return decodeTable(md, raw, table, path+".")
+}
+
+// fieldByKey ignores case when no field has the exact key, as toml.Decode does.
+func fieldByKey(table reflect.Value, key string) reflect.Value {
+	var found reflect.Value
+	for f, v := range table.Fields() {
+		name := f.Tag.Get("toml")
+		if name == key {
+			return v
+		}
+		if strings.EqualFold(name, key) {
+			found = v
+		}
+	}
+	return found
 }
 
 func (c *Config) validate() error {
@@ -210,6 +263,9 @@ func (c *Config) validate() error {
 		errs = append(errs, fmt.Errorf(format, args...))
 	}
 
+	if hclog.LevelFromString(c.LogLevel) == hclog.NoLevel {
+		fail("log_level %q is not one of trace, debug, info, warn, error", c.LogLevel)
+	}
 	if c.ShutdownTimeout <= 0 {
 		fail("shutdown_timeout: must be positive integer seconds, for example 30")
 	}

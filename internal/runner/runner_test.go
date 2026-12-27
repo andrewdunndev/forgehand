@@ -23,8 +23,8 @@ import (
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
-	"gitlab.com/dunn.dev/forgehand/internal/fleet"
-	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 	"gitlab.com/dunn.dev/forgehand/internal/scaler"
 )
 
@@ -119,7 +119,7 @@ func (h *hookLog) list() []string {
 	return append([]string(nil), h.ev...)
 }
 
-func newRunner(api *github.Fake) *Runner {
+func newRunner(api *githubtest.Fake) *Runner {
 	r := New(config.Runner{Dir: "/opt/actions-runner"}, false, api, 7, hclog.NewNullLogger())
 	r.lostWindow = 200 * time.Millisecond
 	r.pollInterval = time.Millisecond
@@ -128,14 +128,14 @@ func newRunner(api *github.Fake) *Runner {
 
 // defaultRunner keeps the real windows, for a test in a synctest bubble.
 func defaultRunner() *Runner {
-	return New(config.Runner{Dir: "/opt/actions-runner"}, false, github.NewFake(), 7, nil)
+	return New(config.Runner{Dir: "/opt/actions-runner"}, false, githubtest.NewFake(), 7, nil)
 }
 
 func run(t *testing.T, r *Runner, hl *hookLog) (int, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return r.Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
+	return r.Run(ctx, &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
 }
 
 func isProbe(opts connector.RunOptions) bool { return strings.Contains(opts.Command, "echo alive") }
@@ -144,7 +144,7 @@ func isFollow(opts connector.RunOptions) bool {
 }
 
 func TestStartCarriesOnceAndKeepsBlobOffArgv(t *testing.T) {
-	api := github.NewFake()
+	api := githubtest.NewFake()
 	tg := useTarget(t, func(int, context.Context, connector.RunOptions) error { return nil })
 
 	if _, err := run(t, newRunner(api), &hookLog{}); err != nil {
@@ -176,7 +176,7 @@ func TestMarkersFireHooksAcrossChunks(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := run(t, newRunner(github.NewFake()), hl); err != nil {
+	if _, err := run(t, newRunner(githubtest.NewFake()), hl); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(hl.list(), ","); got != "listening,running" {
@@ -212,7 +212,7 @@ func TestLineWriterSplitsAnOverlongLine(t *testing.T) {
 
 func TestExitStatusIsTheRunnerExitCode(t *testing.T) {
 	useTarget(t, func(int, context.Context, connector.RunOptions) error { return &exitErr{code: 7} })
-	code, err := run(t, newRunner(github.NewFake()), &hookLog{})
+	code, err := run(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if code != 7 || err != nil {
 		t.Errorf("= %d, %v; want 7, nil", code, err)
 	}
@@ -232,7 +232,7 @@ func TestSessionDropWithRunnerAliveRedialsAndReattaches(t *testing.T) {
 		}
 		return nil
 	})
-	code, err := run(t, newRunner(github.NewFake()), hl)
+	code, err := run(t, newRunner(githubtest.NewFake()), hl)
 	if code != 0 || err != nil {
 		t.Fatalf("= %d, %v; want 0, nil", code, err)
 	}
@@ -256,7 +256,7 @@ func TestSessionDropThenProbeFindsExit(t *testing.T) {
 		_, _ = o.Stdout.Write([]byte("exited 3\n"))
 		return nil
 	})
-	code, err := run(t, newRunner(github.NewFake()), &hookLog{})
+	code, err := run(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if code != 3 || err != nil {
 		t.Errorf("= %d, %v; want 3, nil", code, err)
 	}
@@ -270,7 +270,7 @@ func TestSessionDropBeforeStartIsNotARunner(t *testing.T) {
 		_, _ = o.Stdout.Write([]byte("none\n"))
 		return nil
 	})
-	_, err := run(t, newRunner(github.NewFake()), &hookLog{})
+	_, err := run(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if err == nil || errors.Is(err, scaler.ErrLost) {
 		t.Errorf("err = %v, want a start failure", err)
 	}
@@ -292,7 +292,7 @@ func TestUnreachableGuestIsLost(t *testing.T) {
 			return &fakeClient{run: func(context.Context, connector.RunOptions) error { return io.ErrUnexpectedEOF }}, nil
 		}
 		began := time.Now()
-		_, err := defaultRunner().Run(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		_, err := defaultRunner().Run(t.Context(), &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
 		if !errors.Is(err, scaler.ErrLost) {
 			t.Errorf("err = %v, want ErrLost", err)
 		}
@@ -308,14 +308,14 @@ func TestFirstDialFailureFailsTheStart(t *testing.T) {
 	connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
 		return nil, errors.New("dial ssh: timeout")
 	}
-	_, err := run(t, newRunner(github.NewFake()), &hookLog{})
+	_, err := run(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if err == nil || errors.Is(err, scaler.ErrLost) || !strings.Contains(err.Error(), "timeout") {
 		t.Errorf("err = %v", err)
 	}
 }
 
 func TestJitErrorDialsNothing(t *testing.T) {
-	api := github.NewFake()
+	api := githubtest.NewFake()
 	api.JitErr = errors.New("403")
 	tg := useTarget(t, func(int, context.Context, connector.RunOptions) error { return nil })
 	if _, err := run(t, newRunner(api), &hookLog{}); err == nil {
@@ -334,7 +334,7 @@ func TestCancelledContextEndsRun(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		time.AfterFunc(20*time.Millisecond, cancel)
-		_, err := newRunner(github.NewFake()).Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		_, err := newRunner(githubtest.NewFake()).Run(ctx, &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v", err)
 		}
@@ -346,7 +346,7 @@ func TestDiag(t *testing.T) {
 		_, _ = o.Stdout.Write([]byte("Runner_20261028.log tail\n"))
 		return nil
 	})
-	got := newRunner(github.NewFake()).Diag(context.Background(), &fleet.FakeInstance{ID: "vm-1"})
+	got := newRunner(githubtest.NewFake()).Diag(context.Background(), &fleettest.FakeInstance{ID: "vm-1"})
 	if got != "Runner_20261028.log tail\n" {
 		t.Errorf("diag = %q", got)
 	}
@@ -356,7 +356,7 @@ func TestDiag(t *testing.T) {
 	connector.Dial = func(context.Context, provider.ConnectInfo, connector.DialOptions) (connector.Client, error) {
 		return nil, errors.New("refused")
 	}
-	if got := newRunner(github.NewFake()).Diag(context.Background(), &fleet.FakeInstance{ID: "vm-1"}); !strings.Contains(got, "refused") {
+	if got := newRunner(githubtest.NewFake()).Diag(context.Background(), &fleettest.FakeInstance{ID: "vm-1"}); !strings.Contains(got, "refused") {
 		t.Errorf("diag = %q", got)
 	}
 }
@@ -371,11 +371,11 @@ func attach(t *testing.T, r *Runner, hl *hookLog) (int, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return r.Attach(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
+	return r.Attach(ctx, &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
 }
 
 func TestAttachProbesThenFollowsTheLogFromTheStart(t *testing.T) {
-	api := github.NewFake()
+	api := githubtest.NewFake()
 	hl := &hookLog{}
 	tg := useTarget(t, func(_ int, _ context.Context, o connector.RunOptions) error {
 		if isProbe(o) {
@@ -414,7 +414,7 @@ func TestAttachToAnExitedRunnerReadsItsCode(t *testing.T) {
 		_, _ = o.Stdout.Write([]byte("exited 7\n"))
 		return nil
 	})
-	code, err := attach(t, newRunner(github.NewFake()), &hookLog{})
+	code, err := attach(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if code != 7 || err != nil {
 		t.Errorf("= %d, %v; want 7, nil", code, err)
 	}
@@ -428,7 +428,7 @@ func TestAttachToARunnerThatNeverStartedIsAnError(t *testing.T) {
 		_, _ = o.Stdout.Write([]byte("none\n"))
 		return nil
 	})
-	_, err := attach(t, newRunner(github.NewFake()), &hookLog{})
+	_, err := attach(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if err == nil || errors.Is(err, scaler.ErrLost) || !strings.Contains(err.Error(), "never started") {
 		t.Errorf("err = %v, want a never-started error", err)
 	}
@@ -450,7 +450,7 @@ func TestGuestBackInsideTheLostWindowKeepsItsRunner(t *testing.T) {
 			}
 			return &exitErr{code: 3}
 		})
-		code, err := defaultRunner().Run(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		code, err := defaultRunner().Run(t.Context(), &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
 		if code != 3 || err != nil {
 			t.Errorf("= %d, %v; want the runner's own 3, nil", code, err)
 		}
@@ -463,7 +463,7 @@ func TestUnexpectedProbeAnswerIsNotAnExit(t *testing.T) {
 			_, _ = o.Stdout.Write([]byte(answer + "\n"))
 			return nil
 		})
-		if code, err := attach(t, newRunner(github.NewFake()), &hookLog{}); !errors.Is(err, scaler.ErrLost) {
+		if code, err := attach(t, newRunner(githubtest.NewFake()), &hookLog{}); !errors.Is(err, scaler.ErrLost) {
 			t.Errorf("answer %q = %d, %v; want ErrLost, which leaves the job's fate to GitHub", answer, code, err)
 		}
 	}
@@ -477,7 +477,7 @@ func TestAttachToAnUnreachableGuestIsLost(t *testing.T) {
 			return nil, errors.New("no route to host")
 		}
 		began := time.Now()
-		_, err := defaultRunner().Attach(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
+		_, err := defaultRunner().Attach(t.Context(), &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", scaler.Hooks{})
 		if !errors.Is(err, scaler.ErrLost) {
 			t.Errorf("err = %v, want ErrLost", err)
 		}
@@ -498,7 +498,7 @@ func TestAttachRedialsWhenTheSessionDrops(t *testing.T) {
 		}
 		return nil
 	})
-	code, err := attach(t, newRunner(github.NewFake()), &hookLog{})
+	code, err := attach(t, newRunner(githubtest.NewFake()), &hookLog{})
 	if code != 0 || err != nil {
 		t.Fatalf("= %d, %v; want 0, nil", code, err)
 	}
@@ -530,8 +530,8 @@ func TestDiagKeepsTheDiagTailAtDebug(t *testing.T) {
 	diag := func(level hclog.Level) (string, []map[string]any) {
 		var buf bytes.Buffer
 		log := hclog.New(&hclog.LoggerOptions{Output: &buf, Level: level, JSONFormat: true})
-		r := New(config.Runner{Dir: dir}, false, github.NewFake(), 7, log)
-		got := r.Diag(context.Background(), &fleet.FakeInstance{ID: "vm-1"})
+		r := New(config.Runner{Dir: dir}, false, githubtest.NewFake(), 7, log)
+		got := r.Diag(context.Background(), &fleettest.FakeInstance{ID: "vm-1"})
 		var lines []map[string]any
 		for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 			if l == "" {

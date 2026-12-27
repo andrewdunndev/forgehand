@@ -15,7 +15,7 @@ import (
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 	"gitlab.com/dunn.dev/forgehand/internal/fleet"
-	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 	"gitlab.com/dunn.dev/forgehand/internal/scaler"
 )
 
@@ -25,7 +25,7 @@ import (
 // the completion releases the instance.
 func TestOneJobThroughTaskscalerAndTheDummyPlugin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		api := github.NewFake()
+		api := githubtest.NewFake()
 		group := &dummy.InstanceGroup{MaxSize: 2}
 		fl, err := fleet.New(group, config.Autoscaler{
 			MaxInstances:                2,

@@ -17,15 +17,17 @@ versions. No GitHub account or hypervisor is needed: tests run against fakes and
 fleeting's dummy plugin.
 
 ```
-just test    the test suite, alert rules included
+just check   the everyday gate: just lint, then just test
 just lint    golangci-lint and go vet
+just test    the unit tests with the race detector, and the alert rule tests
 just build   bin/forgehand
 ```
 
-Run `just lint` and `just test` before opening a merge request.
+Run `just check` before opening a merge request. CI runs the same recipe.
 
-CI also starts a real actions runner against a stand-in for GitHub. To do the
-same, unpack a runner release for your machine and name its directory:
+Two slower suites are separate. The CI job `runner-release` starts a real
+actions runner against a stand-in for GitHub. To do the same, unpack a
+runner release for your machine and name its directory:
 
 ```
 FORGEHAND_RUNNER_RELEASE=/path/to/runner go test -v -run TestRunnerRelease ./internal/runner/

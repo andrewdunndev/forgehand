@@ -28,7 +28,9 @@ import (
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 	"gitlab.com/dunn.dev/forgehand/internal/fleet"
+	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
 	"gitlab.com/dunn.dev/forgehand/internal/github"
+	"gitlab.com/dunn.dev/forgehand/internal/githubtest"
 	"gitlab.com/dunn.dev/forgehand/internal/scaler"
 )
 
@@ -50,7 +52,7 @@ func testConfig(shutdown int) *config.Config {
 
 // guest is a scaler.Runner the test drives by hand.
 type guest struct {
-	api  *github.Fake
+	api  *githubtest.Fake
 	quit chan struct{}
 	mu   sync.Mutex
 	run  map[string]*guestRun
@@ -58,7 +60,7 @@ type guest struct {
 
 // newGuest returns a guest whose runners end with the test: a handoff leaves
 // them behind on purpose.
-func newGuest(t *testing.T, api *github.Fake) *guest {
+func newGuest(t *testing.T, api *githubtest.Fake) *guest {
 	g := &guest{api: api, quit: make(chan struct{}), run: map[string]*guestRun{}}
 	t.Cleanup(func() { close(g.quit) })
 	return g
@@ -106,7 +108,7 @@ func (g *guest) get(name string) *guestRun {
 
 // stuckFleet is a fleet whose Shutdown ignores its context.
 type stuckFleet struct {
-	*fleet.Fake
+	*fleettest.Fake
 	release chan struct{}
 }
 
@@ -132,8 +134,8 @@ func (s *syncBuf) String() string {
 type rig struct {
 	t     *testing.T
 	d     *daemon
-	api   *github.Fake
-	fl    *fleet.Fake
+	api   *githubtest.Fake
+	fl    *fleettest.Fake
 	guest *guest
 	sigs  chan os.Signal
 	done  chan error
@@ -154,11 +156,11 @@ func (r *rig) notified() []string {
 
 func newRig(t *testing.T, cfg *config.Config) *rig {
 	t.Helper()
-	api := github.NewFake()
+	api := githubtest.NewFake()
 	r := &rig{
 		t:     t,
 		api:   api,
-		fl:    fleet.NewFake(fleet.Options{}),
+		fl:    fleettest.NewFake(fleet.Options{}),
 		guest: newGuest(t, api),
 		sigs:  make(chan os.Signal, 4),
 		done:  make(chan error, 1),
@@ -247,7 +249,7 @@ func (r *rig) boot(name string) (string, *guestRun) {
 	r.t.Helper()
 	r.wait("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
 	key := r.fl.Waiting()[0]
-	if !r.fl.Grant(key, &fleet.FakeInstance{ID: name}) {
+	if !r.fl.Grant(key, &fleettest.FakeInstance{ID: name}) {
 		r.t.Fatal("grant")
 	}
 	r.wait("runner "+name, func() bool { return r.guest.get(name) != nil })
@@ -367,7 +369,7 @@ func TestSIGQUITRemovesIdleRunnerAtOnceAndWaitsForBusy(t *testing.T) {
 
 // gatedAPI holds back the scale set lookup until the gate is closed.
 type gatedAPI struct {
-	*github.Fake
+	*githubtest.Fake
 	gate chan struct{}
 }
 
@@ -421,7 +423,7 @@ func TestFailedStartOfALaterScaleSetWaitsForRunningJobs(t *testing.T) {
 
 // sdkLookup answers the scale set lookup through the SDK's own client.
 type sdkLookup struct {
-	*github.Fake
+	*githubtest.Fake
 	client *scaleset.Client
 }
 
@@ -534,7 +536,7 @@ func TestSIGQUITAsAScaleSetStartsWaitsForAdoptedJobs(t *testing.T) {
 		r := newRig(t, testConfig(1))
 		r.api.Runners["vm-1"] = &scaleset.RunnerReference{ID: 1, Name: "vm-1"}
 		r.api.SetRemoveErr(scaleset.JobStillRunningError)
-		r.fl.Restore("old-1", &fleet.FakeInstance{ID: "vm-1"})
+		r.fl.Restore("old-1", &fleettest.FakeInstance{ID: "vm-1"})
 		var late atomic.Bool
 		began := time.Now()
 		r.d.now = func() time.Time {
@@ -602,7 +604,7 @@ func TestSIGTERMStopsInsideShutdownTimeoutAndKillsJobs(t *testing.T) {
 }
 
 // hangingAPI blocks scale set lookup until its context is cancelled.
-type hangingAPI struct{ *github.Fake }
+type hangingAPI struct{ *githubtest.Fake }
 
 func (hangingAPI) GetRunnerScaleSet(ctx context.Context, _ int, _ string) (*scaleset.RunnerScaleSet, error) {
 	<-ctx.Done()
@@ -890,7 +892,7 @@ func TestOccupiedRunnerNameKeepsDaemonUpUntilItClears(t *testing.T) {
 
 		for i := 1; i <= 6; i++ {
 			r.wait("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
-			r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: "vm-1"})
+			r.fl.Grant(r.fl.Waiting()[0], &fleettest.FakeInstance{ID: "vm-1"})
 			r.wait("the instance to be released", func() bool { return len(r.fl.Released()) == i })
 		}
 		if err, ok := r.result(stillRunning); ok {
@@ -903,7 +905,7 @@ func TestOccupiedRunnerNameKeepsDaemonUpUntilItClears(t *testing.T) {
 				t.Fatalf("no runner started once the registration was removable\nlog:\n%s", r.out.String())
 			}
 			r.wait("a blocked Acquire", func() bool { return len(r.fl.Waiting()) > 0 })
-			r.fl.Grant(r.fl.Waiting()[0], &fleet.FakeInstance{ID: "vm-1"})
+			r.fl.Grant(r.fl.Waiting()[0], &fleettest.FakeInstance{ID: "vm-1"})
 			synctest.Wait()
 		}
 	})
@@ -915,7 +917,7 @@ func TestStaticCredentialsNeedStateDirectoryToRunNotToCheck(t *testing.T) {
 		static := func(s *config.ScaleSet) { s.Autoscaler.ConnectorConfig.UseStaticCredentials = true }
 
 		var out bytes.Buffer
-		if err := checkDaemon(t, github.NewFake(), nil, static).check(context.Background(), &out); err != nil {
+		if err := checkDaemon(t, githubtest.NewFake(), nil, static).check(context.Background(), &out); err != nil {
 			t.Fatalf("check without STATE_DIRECTORY: %v", err)
 		}
 
@@ -1248,7 +1250,7 @@ func TestATrippedBreakerWaitsForTheBusyJobsOfOtherScaleSets(t *testing.T) {
 		r := newRig(t, cfg)
 		later := r.manualClock()
 
-		api, fl := github.NewFake(), fleet.NewFake(fleet.Options{})
+		api, fl := githubtest.NewFake(), fleettest.NewFake(fleet.Options{})
 		g := newGuest(t, api)
 		r.d.deps.newAPI = func(c config.ScaleSet) (github.API, error) {
 			if c.Name == "other" {
@@ -1275,7 +1277,7 @@ func TestATrippedBreakerWaitsForTheBusyJobsOfOtherScaleSets(t *testing.T) {
 
 		r.wait("the other set's Acquire", func() bool { return len(fl.Waiting()) == 1 })
 		busy := fl.Waiting()[0]
-		fl.Grant(busy, &fleet.FakeInstance{ID: "vm-job"})
+		fl.Grant(busy, &fleettest.FakeInstance{ID: "vm-job"})
 		r.wait("the job's runner", func() bool { return g.get("vm-job") != nil })
 		job := g.get("vm-job")
 		job.hooks.Listening()

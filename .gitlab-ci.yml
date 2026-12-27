@@ -1,6 +1,10 @@
 default:
   interruptible: true
   tags: [anvil]
+  # Only a runner failure is retried: a retried test failure would hide a bug.
+  retry:
+    max: 1
+    when: runner_system_failure
 
 workflow:
   rules:
@@ -16,6 +20,8 @@ workflow:
 stages:
   - lint
   - test
+  - verdict
+  - automerge-gate
   - build
   - package
   - release
@@ -24,8 +30,12 @@ variables:
   GOFLAGS: -mod=readonly
 
 include:
-  - component: gitlab.com/dunn.dev/pipeline/go-lint@7
   - component: gitlab.com/dunn.dev/pipeline/go-audit@7
+  - component: gitlab.com/dunn.dev/pipeline/osv-verdict@7
+  - component: gitlab.com/dunn.dev/pipeline/automerge-gate@7
+    inputs:
+      stage: automerge-gate
+      required-checks: "osv"
   - component: gitlab.com/dunn.dev/pipeline/reference-check@7
     inputs:
       reference_ref: main
@@ -51,7 +61,7 @@ include:
     inputs:
       github_repo: andrewdunndev/forgehand
 
-test:
+.go:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
   variables:
@@ -64,14 +74,31 @@ test:
     paths:
       - .gomodcache/
       - .gocache/
+
+# The image of the check job has no promtool.
+promtool:
+  stage: test
+  image:
+    name: mirror.gcr.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    entrypoint: [""]
   script:
-    - go vet ./...
-    - go test -race ./...
+    - mkdir -p bin
+    - cp /bin/promtool bin/
+  artifacts:
+    paths: [bin/promtool]
+    expire_in: 1 day
+
+check:
+  extends: .go
+  needs: [promtool]
+  script:
+    - export PATH="$CI_PROJECT_DIR/bin:$PATH"
+    - just check
 
 # Fails when a new actions runner no longer prints or does what forgehand relies
 # on. Renovate moves the version and its hash together (renovate.json).
 runner-release:
-  extends: test
+  extends: .go
   # The runner's .NET loads OpenSSL 3, which trixie has.
   image: mirror.gcr.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
   variables:
@@ -93,7 +120,6 @@ runner-release:
 # plugin's tag of the same name, or its main when there is none yet.
 # A merge request leaves out the rows that wait minutes for a lease to run out.
 # main and tags run them, and so does a pipeline started by hand on a branch.
-# Only a runner failure is retried: a retried test failure would hide a bug.
 vm-suite:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
@@ -102,28 +128,31 @@ vm-suite:
     PLUGIN_REF: main
     # Up to 11 VMs at once in a merge request, and 15 with the slow rows.
     VM_SIZE: medium
-  retry:
-    max: 1
-    when: runner_system_failure
   rules:
     - if: $CI_PIPELINE_SOURCE != "merge_request_event"
-    - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml]
+    - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml, docs/configuration.md]
       variables:
         VM_SUITE_SHORT: "true"
   script:
     - git clone -q --depth 1 --branch "${CI_COMMIT_TAG:-$PLUGIN_REF}" https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin || git clone -q --depth 1 https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin
     - cd /tmp/plugin
+    # The guest image recipe names the image that this suite tests.
+    - |
+      eval "$(grep -E '^image(_sha256|_url)?=' scripts/vm-suite.sh)"
+      for pin in "${image_url:?}" "${image_sha256:?}"; do
+        grep -qF "$pin" "$CI_PROJECT_DIR/docs/configuration.md" || { echo "docs/configuration.md does not have $pin, which vm-suite.sh tests"; exit 1; }
+      done
     - scripts/vm-suite.sh "$CI_PROJECT_DIR"
 
-alerts:
-  stage: test
-  image:
-    name: mirror.gcr.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
-    entrypoint: [""]
-  script:
-    - promtool test rules examples/alerts_test.yml
+# Later jobs would take promtool along, and go-build would keep it with its own files.
+osv-verdict:
+  dependencies: []
+
+go-build:
+  dependencies: []
 
 package:
+  dependencies: []
   parallel:
     matrix:
       - GOOS: linux

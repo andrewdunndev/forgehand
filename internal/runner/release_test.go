@@ -21,7 +21,7 @@ import (
 
 	"github.com/actions/scaleset"
 
-	"gitlab.com/dunn.dev/forgehand/internal/fleet"
+	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
 	"gitlab.com/dunn.dev/forgehand/internal/scaler"
 )
 
@@ -66,7 +66,7 @@ func TestRunnerRelease(t *testing.T) {
 			}
 		}
 		var detail limitedBuffer
-		if _, err := shellRunner(g).session(t.Context(), &fleet.FakeInstance{ID: "vm-1"}, detailScript(g.dir), nil, &detail); err != nil || detail.String() == "" {
+		if _, err := shellRunner(g).session(t.Context(), &fleettest.FakeInstance{ID: "vm-1"}, detailScript(g.dir), nil, &detail); err != nil || detail.String() == "" {
 			t.Errorf("no diagnostic log where detailScript looks for it: %v", err)
 		}
 	})
@@ -101,7 +101,7 @@ func runRelease(t *testing.T, release string, message http.HandlerFunc) (int, st
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	hl := &hookLog{}
-	code, err := r.Run(ctx, &fleet.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
+	code, err := r.Run(ctx, &fleettest.FakeInstance{ID: "vm-1"}, "vm-1", hl.hooks())
 	log, _ := os.ReadFile(filepath.Join(g.dir, "runner.log"))
 	t.Logf("runner.log:\n%s", log)
 	if err != nil {
