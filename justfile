@@ -1,3 +1,6 @@
+[doc('the everyday gate, which CI runs too')]
+check: lint test
+
 test:
     go test -race -p 4 ./...
     promtool test rules examples/alerts_test.yml

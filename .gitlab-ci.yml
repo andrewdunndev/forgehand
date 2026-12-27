@@ -30,7 +30,6 @@ variables:
   GOFLAGS: -mod=readonly
 
 include:
-  - component: gitlab.com/dunn.dev/pipeline/go-lint@7
   - component: gitlab.com/dunn.dev/pipeline/go-audit@7
   - component: gitlab.com/dunn.dev/pipeline/osv-verdict@7
   - component: gitlab.com/dunn.dev/pipeline/automerge-gate@7
@@ -62,7 +61,7 @@ include:
     inputs:
       github_repo: andrewdunndev/forgehand
 
-test:
+.go:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
   variables:
@@ -75,14 +74,31 @@ test:
     paths:
       - .gomodcache/
       - .gocache/
+
+# The image of the check job has no promtool.
+promtool:
+  stage: test
+  image:
+    name: mirror.gcr.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    entrypoint: [""]
   script:
-    - go vet ./...
-    - go test -race ./...
+    - mkdir -p bin
+    - cp /bin/promtool bin/
+  artifacts:
+    paths: [bin/promtool]
+    expire_in: 1 day
+
+check:
+  extends: .go
+  needs: [promtool]
+  script:
+    - export PATH="$CI_PROJECT_DIR/bin:$PATH"
+    - just check
 
 # Fails when a new actions runner no longer prints or does what forgehand relies
 # on. Renovate moves the version and its hash together (renovate.json).
 runner-release:
-  extends: test
+  extends: .go
   # The runner's .NET loads OpenSSL 3, which trixie has.
   image: mirror.gcr.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
   variables:
@@ -128,15 +144,15 @@ vm-suite:
       done
     - scripts/vm-suite.sh "$CI_PROJECT_DIR"
 
-alerts:
-  stage: test
-  image:
-    name: mirror.gcr.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
-    entrypoint: [""]
-  script:
-    - promtool test rules examples/alerts_test.yml
+# Later jobs would take promtool along, and go-build would keep it with its own files.
+osv-verdict:
+  dependencies: []
+
+go-build:
+  dependencies: []
 
 package:
+  dependencies: []
   parallel:
     matrix:
       - GOOS: linux
