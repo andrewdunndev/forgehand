@@ -1,6 +1,10 @@
 default:
   interruptible: true
   tags: [anvil]
+  # Only a runner failure is retried: a retried test failure would hide a bug.
+  retry:
+    max: 1
+    when: runner_system_failure
 
 workflow:
   rules:
@@ -93,7 +97,6 @@ runner-release:
 # plugin's tag of the same name, or its main when there is none yet.
 # A merge request leaves out the rows that wait minutes for a lease to run out.
 # main and tags run them, and so does a pipeline started by hand on a branch.
-# Only a runner failure is retried: a retried test failure would hide a bug.
 vm-suite:
   stage: test
   image: registry.gitlab.com/dunn.dev/pipeline/ci-go:5
@@ -102,9 +105,6 @@ vm-suite:
     PLUGIN_REF: main
     # Up to 11 VMs at once in a merge request, and 15 with the slow rows.
     VM_SIZE: medium
-  retry:
-    max: 1
-    when: runner_system_failure
   rules:
     - if: $CI_PIPELINE_SOURCE != "merge_request_event"
     - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml]
