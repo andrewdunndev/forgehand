@@ -114,12 +114,18 @@ vm-suite:
     VM_SIZE: medium
   rules:
     - if: $CI_PIPELINE_SOURCE != "merge_request_event"
-    - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml]
+    - changes: ["**/*.go", go.mod, go.sum, .gitlab-ci.yml, docs/configuration.md]
       variables:
         VM_SUITE_SHORT: "true"
   script:
     - git clone -q --depth 1 --branch "${CI_COMMIT_TAG:-$PLUGIN_REF}" https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin || git clone -q --depth 1 https://gitlab.com/dunn.dev/fleeting-plugin-libvirt.git /tmp/plugin
     - cd /tmp/plugin
+    # The guest image recipe names the image that this suite tests.
+    - |
+      eval "$(grep -E '^image(_sha256|_url)?=' scripts/vm-suite.sh)"
+      for pin in "${image_url:?}" "${image_sha256:?}"; do
+        grep -qF "$pin" "$CI_PROJECT_DIR/docs/configuration.md" || { echo "docs/configuration.md does not have $pin, which vm-suite.sh tests"; exit 1; }
+      done
     - scripts/vm-suite.sh "$CI_PROJECT_DIR"
 
 alerts:
