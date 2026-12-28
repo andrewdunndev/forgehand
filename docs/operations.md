@@ -123,7 +123,7 @@ With `listen_address` set, forgehand serves Prometheus metrics at `/metrics`. Th
 
 | Alert | Fires after 30 minutes in which |
 |---|---|
-| `ForgehandHostFull` | jobs wait, none starts, and the plugin now refuses to create VMs: the host has no room |
+| `ForgehandHostFull` | jobs wait, none starts, and the plugin now refuses to create VMs: the host has no room or no free PCI device |
 | `ForgehandNotServing` | jobs wait and none starts for any other reason, GitHub answers no polls, or the daemon is down |
 | `GitlabRunnerNotServing` | the same for a gitlab-runner with a fleeting plugin; it cannot tell a full host from a broken one |
 
