@@ -375,9 +375,13 @@ func (s *Scaler) outstanding() int {
 }
 
 // waiting counts the jobs of target that no slot has, or may have, a runner
-// working on. The cap in target keeps a full scale set of long jobs at 0.
+// working on. GitHub's count is without a completed job before its runner exits.
+// The cap in target keeps a full scale set of long jobs at 0.
 func (s *Scaler) waiting(target int) int {
 	for _, sl := range s.slots {
+		if sl.completed {
+			continue
+		}
 		switch sl.state {
 		case Busy, Reaping, Adopting:
 			target--

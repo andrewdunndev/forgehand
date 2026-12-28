@@ -1909,6 +1909,19 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 	}
 }
 
+func TestACompletedJobsRunnerDoesNotHideAWaitingJob(t *testing.T) {
+	r := newRig(t)
+	r.assigned(2)
+	r.boot("vm-1")
+	r.busy("vm-1")
+	r.wantJobs(1, 1)
+	m := completed("vm-1")
+	m.Statistics = stats(1)
+	r.scale(m)
+	r.wantState("vm-1", Busy)
+	r.wantJobs(1, 1)
+}
+
 // wantJobs evaluates once and checks what the hooks reported.
 func (r *rig) wantJobs(waiting, started int) {
 	r.t.Helper()
