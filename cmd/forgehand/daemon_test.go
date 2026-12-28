@@ -1591,6 +1591,10 @@ const (
 	waitingJobs = `forgehand_waiting_jobs{scaleset="example"}`
 	startedJobs = `forgehand_started_jobs_total{scaleset="example"}`
 	lastPoll    = `forgehand_last_poll_timestamp_seconds{scaleset="example"}`
+	refused     = `forgehand_admission_refused{scaleset="example"}`
+	refusedFor  = `forgehand_admission_refused_seconds_total{scaleset="example"}`
+	queuedJobs  = `forgehand_job_queue_duration_seconds_count{scaleset="example"}`
+	queuedFor   = `forgehand_job_queue_duration_seconds_sum{scaleset="example"}`
 )
 
 func TestServingMetricsAreServedBeforeGitHubAnswers(t *testing.T) {
@@ -1604,10 +1608,55 @@ func TestServingMetricsAreServedBeforeGitHubAnswers(t *testing.T) {
 	}
 	r.start()
 	<-starting
-	for _, series := range []string{waitingJobs, startedJobs, lastPoll} {
+	for _, series := range []string{waitingJobs, startedJobs, lastPoll, refused, refusedFor, queuedJobs} {
 		if got := r.metric(series); got != "0" {
 			t.Errorf("%s = %q while GitHub does not answer, want 0", series, got)
 		}
+	}
+}
+
+// fullGroup refuses every create, as the plugin does on a full host.
+type fullGroup struct{ provider.InstanceGroup }
+
+func (fullGroup) Increase(context.Context, int) (int, error) {
+	return 0, errors.New("admission refused for job-ab: no room")
+}
+
+func TestAFullHostShowsWhileAJobWaits(t *testing.T) {
+	cfg := testConfig(1)
+	cfg.ListenAddress = "127.0.0.1:0"
+	cfg.ScaleSets[0].Autoscaler.UpdateInterval = config.Duration(10 * time.Millisecond)
+	cfg.ScaleSets[0].Autoscaler.UpdateIntervalWhenExpecting = config.Duration(10 * time.Millisecond)
+	r := newRig(t, cfg)
+	starting := make(chan struct{})
+	r.d.deps.startFleet = func(c config.Autoscaler, o fleet.Options) (fleet.Fleet, error) {
+		close(starting)
+		return fleet.New(fullGroup{&dummy.InstanceGroup{MaxSize: 2}}, c, o, taskscaler.WithAcquireDelay(5*time.Millisecond))
+	}
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	<-starting
+	r.waitMetric(refused, "1")
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{Statistics: assigned(0)})
+	r.waitMetric(refused, "0")
+}
+
+func TestQueueTimeIsServed(t *testing.T) {
+	cfg := testConfig(1)
+	cfg.ListenAddress = "127.0.0.1:0"
+	r := newRig(t, cfg)
+	r.api.Session.Info.Statistics = assigned(1)
+	r.start()
+	_, job := r.boot("vm-job")
+	job.hooks.Listening()
+	at := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	r.api.Session.Push(&scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{
+		RunnerName:     "vm-job",
+		JobMessageBase: scaleset.JobMessageBase{ScaleSetAssignTime: at, RunnerAssignTime: at.Add(90 * time.Second)},
+	}}})
+	r.waitMetric(queuedJobs, "1")
+	if got := r.metric(queuedFor); got != "90" {
+		t.Errorf("%s = %q, want 90", queuedFor, got)
 	}
 }
 

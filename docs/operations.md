@@ -114,9 +114,32 @@ With `listen_address` set, forgehand serves Prometheus metrics at `/metrics`. Th
 | `forgehand_prepare_failures_total` | VMs that never became ready, by `stage`: `connect_info` (no address or SSH port) or `ready_command` |
 | `forgehand_prepare_consecutive_failures` | such failures since the last VM that became ready |
 | `forgehand_admission_refusals_total` | VMs that the plugin's admission check refused; a refusal after other VMs of the same request were created is not seen |
+| `forgehand_admission_refused` | 1 while jobs wait and the admission check refuses to create VMs; 0 once a VM is created, a create fails for another reason, no job waits, or creates have not been tried for 5 minutes |
+| `forgehand_admission_refused_seconds_total` | seconds in which that was 1, however many jobs waited |
+| `forgehand_job_queue_duration_seconds` | histogram of the time from a job's assignment to the scale set until it started on a runner, by GitHub's clock; a job without both times is left out, and so is one taken over after a restart |
 | `forgehand_slot_failures_total` | failed attempts to run a job, by `reason`: `acquire_timeout`, `acquire`, `runner_start`, `runner_exit` or `listen_timeout` |
 
-[examples/alerts.yml](../examples/alerts.yml) has two Prometheus alert rules, one for forgehand and one for a gitlab-runner with a fleeting plugin. Each fires after 30 minutes in which jobs wait and none starts, or in which the daemon is down or hears nothing from GitHub or GitLab. A host that is only full fires it too.
+[examples/alerts.yml](../examples/alerts.yml) has three Prometheus alerts:
+
+| Alert | Fires after 30 minutes in which |
+|---|---|
+| `ForgehandHostFull` | jobs wait, none starts, and the plugin now refuses to create VMs: the host has no room |
+| `ForgehandNotServing` | jobs wait and none starts for any other reason, GitHub answers no polls, or the daemon is down |
+| `GitlabRunnerNotServing` | the same for a gitlab-runner with a fleeting plugin; it cannot tell a full host from a broken one |
+
+The two forgehand alerts share the recording rule `forgehand:not_serving`, so install all three rules together. When the cause changes during a wait, the alert changes with it and the 30 minutes do not start again. An `admit_command` that fails for any reason counts as a refusal, so if `ForgehandHostFull` fires on a host with room, read the cause in the log.
+
+### The log while a host is full
+
+forgehand logs one line when the plugin starts to refuse VMs for waiting jobs, one when the cause changes other than in its numbers, and one when a VM is created again, with the time waited:
+
+```
+jobs wait: the plugin refuses to create a VM: cause="admission refused for ..."
+jobs still wait: the plugin refuses to create a VM for another reason: cause="admission refused for ..."
+VM created after creates were refused: waited=12m30s
+```
+
+Meanwhile the autoscaler library's lines about each new try are left out. Errors that are not a refusal are always logged. A wait that ends because no job waits any more logs nothing.
 
 ## Verify a release
 

@@ -179,6 +179,7 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 		Logger:     log,
 		Name:       cfg.Name,
 		Metrics:    metrics,
+		Wait:       u.serving.wait,
 		OnLeftover: func(id string) { sw.remove(ctx, id) },
 	}
 	if cfg.Autoscaler.ConnectorConfig.UseStaticCredentials {
@@ -197,11 +198,13 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 		Now:                    d.now,
 		OnSlotFailed:           onFailed,
 		OnJobStarted:           u.serving.started.Inc,
+		OnJobQueued:            func(t time.Duration) { u.serving.queued.Observe(t.Seconds()) },
 		OnWaiting: func(jobs int) {
 			if d.drainRequested.Load() {
 				jobs = 0
 			}
 			u.serving.waiting.Set(float64(jobs))
+			u.serving.wait.Jobs(jobs)
 		},
 	}, u.sessions, api, u.fleet, d.deps.newRunner(cfg, api, set.ID, log))
 	return u, nil
@@ -297,7 +300,7 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	defer closeMetrics()
 	d.serving = map[string]*serving{}
 	for _, s := range d.cfg.ScaleSets {
-		if d.serving[s.Name], err = newServing(metrics, s.Name); err != nil {
+		if d.serving[s.Name], err = newServing(metrics, d.log.With("scaleset", s.Name), s.Name); err != nil {
 			return err
 		}
 	}

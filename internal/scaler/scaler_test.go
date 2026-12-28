@@ -165,6 +165,8 @@ type rig struct {
 	// waiting and started hold what OnWaiting and OnJobStarted reported, under
 	// the scaler's lock.
 	waiting, started int
+	// queued holds what OnJobQueued reported, under the scaler's lock.
+	queued []time.Duration
 }
 
 // reasonLog records the reasons of failed slots.
@@ -204,6 +206,7 @@ func newRig(t *testing.T) *rig {
 		OnSlotFailed:           reasons.add,
 		OnWaiting:              func(jobs int) { r.waiting = jobs },
 		OnJobStarted:           func() { r.started++ },
+		OnJobQueued:            func(d time.Duration) { r.queued = append(r.queued, d) },
 		Logger:                 hclog.New(&hclog.LoggerOptions{Output: out, Level: hclog.Debug}),
 	}, api.Session, loggedRegistry{api, log}, loggedFleet{fl, log}, rn)
 	s.now = clk.Now
@@ -1906,6 +1909,18 @@ func TestFleetAcquireErrorFailsSlot(t *testing.T) {
 	}
 }
 
+func TestACompletedJobsRunnerDoesNotHideAWaitingJob(t *testing.T) {
+	r := newRig(t)
+	r.assigned(2)
+	r.busy("vm-1")
+	r.wantJobs(1, 1)
+	m := completed("vm-1")
+	m.Statistics = stats(1)
+	r.scale(m)
+	r.wantState("vm-1", Busy)
+	r.wantJobs(1, 1)
+}
+
 // wantJobs evaluates once and checks what the hooks reported.
 func (r *rig) wantJobs(waiting, started int) {
 	r.t.Helper()
@@ -2080,4 +2095,70 @@ func TestForgettingOldSlotsKeepsTheLiveOnes(t *testing.T) {
 		r.wantState("long-job", Done)
 		r.wantReleased(released + 1)
 	})
+}
+
+// startedAfter is a JobStarted whose job started on its runner d after its
+// assignment to the scale set, and an hour after it was queued on GitHub.
+func startedAfter(name string, d time.Duration) *scaleset.RunnerScaleSetMessage {
+	m := started(name)
+	at := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	m.JobStartedMessages[0].JobMessageBase = scaleset.JobMessageBase{
+		QueueTime: at.Add(d - time.Hour), ScaleSetAssignTime: at, RunnerAssignTime: at.Add(d),
+	}
+	return m
+}
+
+func (r *rig) wantQueued(want ...time.Duration) {
+	r.t.Helper()
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if !slices.Equal(r.queued, want) {
+		r.t.Fatalf("queue times = %v, want %v", r.queued, want)
+	}
+}
+
+func TestQueueTimeIsReportedOncePerJob(t *testing.T) {
+	r := newRig(t)
+	r.assigned(2)
+	r.listening("vm-1")
+	r.scale(startedAfter("vm-1", 40*time.Second))
+	r.scale(startedAfter("vm-1", 40*time.Second))
+	r.wantQueued(40 * time.Second)
+
+	// The runner's log, the job's end and the VM's can all come first.
+	r.busy("vm-2")
+	r.scale(completed("vm-2"))
+	r.exit("vm-2", 0)
+	r.advance(0)
+	r.wantReleased(1)
+	r.scale(startedAfter("vm-2", 3*time.Minute))
+	r.scale(startedAfter("vm-2", 3*time.Minute))
+	r.scale(startedAfter("someone-elses", time.Minute))
+	r.wantQueued(40*time.Second, 3*time.Minute)
+}
+
+func TestQueueTimeNeedsUsableTimes(t *testing.T) {
+	r := newRig(t)
+	r.assigned(1)
+	r.listening("vm-1")
+	r.scale(started("vm-1"))
+	r.scale(startedAfter("vm-1", 0))
+	r.scale(startedAfter("vm-1", -time.Second))
+	noAssign := startedAfter("vm-1", time.Minute)
+	noAssign.JobStartedMessages[0].ScaleSetAssignTime = time.Time{}
+	r.scale(noAssign)
+	noRunner := startedAfter("vm-1", time.Minute)
+	noRunner.JobStartedMessages[0].RunnerAssignTime = time.Time{}
+	r.scale(noRunner)
+	r.wantQueued()
+}
+
+func TestQueueTimeOfARestoredJobIsNotReportedAgain(t *testing.T) {
+	r := newRig(t)
+	r.api.SetRemoveErr(scaleset.JobStillRunningError)
+	r.assigned(1)
+	r.restore("old-1", "vm-1")
+	r.wantState("vm-1", Busy)
+	r.scale(startedAfter("vm-1", time.Minute))
+	r.wantQueued()
 }

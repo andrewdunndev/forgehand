@@ -117,6 +117,7 @@ Read the log with the command above. The message usually names the next step.
 | The job stays queued and the log is silent | `runs-on` must name labels that the scale set has. |
 | `connection preparation failed` | The VM got no address or its SSH port never opened. Check that the libvirt network is active and that `DHCPSERVER` is its address. |
 | `ready up preparation failed` | SSH refused the login, or `instance_ready_command` failed. Compare `username` and the image with [what the image needs](docs/configuration.md#what-any-image-needs). |
+| `the plugin refuses to create a VM` | The host has no room, for the reason after `cause=`. The jobs wait, and [a line says](docs/operations.md#the-log-while-a-host-is-full) when a VM is created again. |
 | `no instance within instance_acquire_timeout` | The host is full, or the plugin cannot create VMs. Its errors are further up in the log. |
 | `runner retired` | GitHub no longer accepts that runner version: [build a new image](docs/operations.md#update-the-guest-image). |
 | `5 consecutive slots failed` | Jobs keep failing to start, so forgehand [stopped itself](docs/operations.md#failure-breaker). Fix the cause after `last:`. |

@@ -49,6 +49,7 @@ type slot struct {
 
 	acquired  bool
 	started   bool
+	queued    bool // its job's queue time is reported
 	reaping   bool
 	timedOut  bool
 	exited    bool
