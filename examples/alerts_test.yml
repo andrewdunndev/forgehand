@@ -161,6 +161,172 @@ tests:
       - eval_time: 125m
         alertname: ForgehandNotServing
 
+  - name: "forgehand: a full host, and a start ends the alert"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '0x10 1x79'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x60 8x29'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x90'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '0x10 1x49 0x29'
+      - series: 'up{job="forgehand"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ForgehandHostFull
+      - eval_time: 45m
+        alertname: ForgehandHostFull
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+      - eval_time: 45m
+        alertname: ForgehandNotServing
+      - eval_time: 61m
+        alertname: ForgehandHostFull
+      - eval_time: 61m
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: a full host whose poll series is missing"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x60'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x60'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '1x60'
+      - series: 'up{job="forgehand"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ForgehandHostFull
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+      - eval_time: 35m
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: a full host, across a restart of the daemon"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x15 _x3 0 1x40'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x15 _x3 0x41'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x90'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '1x15 _x3 0 1x40'
+      - series: 'up{job="forgehand"}'
+        values: '1x15 0x3 1x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: ForgehandHostFull
+      - eval_time: 35m
+        alertname: ForgehandHostFull
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+      - eval_time: 35m
+        alertname: ForgehandNotServing
+
+  - name: "forgehand: one scale set full, another broken"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="full"}'
+        values: '1x60'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="full"}'
+        values: '7x60'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="full"}'
+        values: '0+60x90'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="full"}'
+        values: '1x60'
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="broken"}'
+        values: '1x60'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="broken"}'
+        values: '7x60'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="broken"}'
+        values: '0+60x90'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="broken"}'
+        values: '0x60'
+      - series: 'up{job="forgehand"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ForgehandHostFull
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: full}
+      - eval_time: 35m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: broken}
+
+  - name: "forgehand: a host that changes between full and broken still pages after 30 minutes"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x90'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x90'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x90'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '0x19 1x19 0x50'
+      - series: 'up{job="forgehand"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: ForgehandHostFull
+      - eval_time: 29m
+        alertname: ForgehandNotServing
+      - eval_time: 31m
+        alertname: ForgehandHostFull
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+      - eval_time: 31m
+        alertname: ForgehandNotServing
+      - eval_time: 50m
+        alertname: ForgehandHostFull
+      - eval_time: 50m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: full, then GitHub answers no more polls"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x90'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x90'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x10 600x80'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '1x90'
+      - series: 'up{job="forgehand"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ForgehandHostFull
+      - eval_time: 45m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand, scaleset: example}
+
+  - name: "forgehand: full, then the daemon stays down"
+    input_series:
+      - series: 'forgehand_waiting_jobs{job="forgehand", scaleset="example"}'
+        values: '1x10'
+      - series: 'forgehand_started_jobs_total{job="forgehand", scaleset="example"}'
+        values: '7x10'
+      - series: 'forgehand_last_poll_timestamp_seconds{job="forgehand", scaleset="example"}'
+        values: '0+60x10'
+      - series: 'forgehand_admission_refused{job="forgehand", scaleset="example"}'
+        values: '1x10'
+      - series: 'up{job="forgehand"}'
+        values: '1x10 0x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: ForgehandHostFull
+      - eval_time: 50m
+        alertname: ForgehandNotServing
+        exp_alerts:
+          - exp_labels: {job: forgehand}
+
   - name: "gitlab-runner: no VM, and never had one"
     input_series:
       - series: 'fleeting_taskscaler_tasks{job="gitlab-runner", runner="abc", state="pending"}'

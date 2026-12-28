@@ -57,6 +57,8 @@ type Options struct {
 	// Metrics, when Metrics is set.
 	Name    string
 	Metrics prometheus.Registerer
+	// Wait, when set, follows the waits for a VM that the plugin refuses.
+	Wait *Wait
 	// OnLeftover receives the id of an instance from an earlier daemon run
 	// that was rejected and is being deleted, so its GitHub runner can be
 	// removed. It runs on its own goroutine.
@@ -151,7 +153,11 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 	tsOpts = append(tsOpts, mapped(cfg, settings, upFunc(ctx, cfg, log, opts.OnLeftover, rs, obs))...)
 	tsOpts = append(tsOpts, extra...)
 	if opts.Logger != nil {
-		tsOpts = append(tsOpts, taskscaler.WithLogger(opts.Logger.Named("taskscaler")))
+		tsLog := opts.Logger.Named("taskscaler")
+		if opts.Wait != nil {
+			tsLog = waitLogger{tsLog, opts.Wait}
+		}
+		tsOpts = append(tsOpts, taskscaler.WithLogger(tsLog))
 	}
 	if opts.Metrics != nil {
 		labels := prometheus.Labels{"scaleset": opts.Name}
@@ -188,8 +194,8 @@ func wrapGroup(group provider.InstanceGroup, opts Options, gone *deletions) (pro
 		if obs, err = newObserved(opts.Metrics, prometheus.Labels{"scaleset": opts.Name}); err != nil {
 			return nil, nil, fmt.Errorf("registering metrics: %w", err)
 		}
-		group = observedGroup{InstanceGroup: group, o: obs}
 	}
+	group = observedGroup{InstanceGroup: group, o: obs, w: opts.Wait}
 	return deletionTracker{InstanceGroup: group, gone: gone}, obs, nil
 }
 

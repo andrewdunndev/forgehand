@@ -4,20 +4,34 @@ groups:
   - name: ci-not-serving
     rules:
       # Jobs wait and none started, GitHub answers no polls, or the daemon is
-      # down. A host that is only full pages too. The 5 minute windows bridge
-      # restarts.
-      - alert: ForgehandNotServing
-        for: 30m
+      # down. The 5 minute windows bridge restarts.
+      - record: forgehand:not_serving
         expr: |
           (max_over_time(forgehand_waiting_jobs[5m]) > 0
              unless increase(forgehand_started_jobs_total[5m]) > 0)
           or time() - max_over_time(forgehand_last_poll_timestamp_seconds[5m]) > 300
           or max_over_time(up{job="forgehand"}[5m]) == 0
 
-      # The same for gitlab-runner with a fleeting plugin. The runner label
-      # leaves out forgehand's own fleeting series. The acquire series does not
-      # exist before the first VM, hence unless and not == 0. The "other"
-      # failures are a plugin that cannot start.
+      # The two alerts share out what has lasted 30 minutes, so one of them
+      # always fires. They count the minutes instead of using "for", which would
+      # start again each time a host changes between full and broken.
+      - alert: ForgehandHostFull
+        expr: |
+          count_over_time(forgehand:not_serving[31m:1m]) > 30
+          and max_over_time(forgehand_admission_refused[5m]) > 0
+          unless time() - max_over_time(forgehand_last_poll_timestamp_seconds[5m]) > 300
+
+      - alert: ForgehandNotServing
+        expr: |
+          count_over_time(forgehand:not_serving[31m:1m]) > 30
+          unless (max_over_time(forgehand_admission_refused[5m]) > 0
+            unless time() - max_over_time(forgehand_last_poll_timestamp_seconds[5m]) > 300)
+
+      # The same for gitlab-runner with a fleeting plugin, which cannot tell a
+      # full host from a broken one. The runner label leaves out forgehand's own
+      # fleeting series. The acquire series does not exist before the first VM,
+      # hence unless and not == 0. The "other" failures are a plugin that cannot
+      # start.
       - alert: GitlabRunnerNotServing
         for: 30m
         expr: |

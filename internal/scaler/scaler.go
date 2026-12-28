@@ -87,6 +87,10 @@ type Config struct {
 	// OnJobStarted is called, under the scaler's lock, once per slot whose
 	// runner took a job in this run. A restored slot's job started earlier.
 	OnJobStarted func()
+	// OnJobQueued is called, under the scaler's lock, once per job with the time
+	// GitHub says it took from its assignment to the scale set to its start on a
+	// runner. A restored slot's job may have been reported by the earlier run.
+	OnJobQueued func(time.Duration)
 }
 
 // Scaler implements listener.Scaler. One slot holds one VM for one job.
@@ -186,7 +190,7 @@ func (s *Scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			s.stats = *msg.Statistics
 		}
 		for _, j := range msg.JobStartedMessages {
-			s.jobStarted(j.RunnerName)
+			s.jobStarted(j)
 		}
 		for _, j := range msg.JobCompletedMessages {
 			s.jobCompleted(j)
@@ -585,7 +589,7 @@ func (s *Scaler) adopt(a fleet.Adopted) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sl := &slot{key: a.Key, name: a.Instance.InstanceID(), state: Adopting, since: s.now(), cancel: cancel, inst: a.Instance, acquired: true, started: true}
+	sl := &slot{key: a.Key, name: a.Instance.InstanceID(), state: Adopting, since: s.now(), cancel: cancel, inst: a.Instance, acquired: true, started: true, queued: true}
 	s.slots[sl.key] = sl
 	s.prune()
 	s.log.Info("adopting a restored instance", "slot", sl.key, "runner", sl.name)
@@ -639,13 +643,27 @@ func exitCause(code int) string {
 	return fmt.Sprintf("exit code %d", code)
 }
 
-func (s *Scaler) jobStarted(name string) {
+func (s *Scaler) jobStarted(j *scaleset.JobStarted) {
+	name := j.RunnerName
 	sl := s.find(name)
+	s.jobQueued(sl, j)
 	if sl == nil || sl.state != Listening {
 		s.log.Debug("ignoring JobStarted", "runner", name)
 		return
 	}
 	s.move(sl, Busy)
+}
+
+// jobQueued reports a job's queue time whatever its slot's state, as the
+// runner's log and even its exit can come before GitHub's message.
+func (s *Scaler) jobQueued(sl *slot, j *scaleset.JobStarted) {
+	if sl == nil || sl.queued || s.cfg.OnJobQueued == nil || j.ScaleSetAssignTime.IsZero() {
+		return
+	}
+	if d := j.RunnerAssignTime.Sub(j.ScaleSetAssignTime); d > 0 {
+		sl.queued = true
+		s.cfg.OnJobQueued(d)
+	}
 }
 
 func (s *Scaler) jobCompleted(j *scaleset.JobCompleted) {
