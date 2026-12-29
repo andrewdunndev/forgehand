@@ -38,7 +38,7 @@ It has run real GitHub jobs on libvirt VMs, including restarts and upgrades in m
 Set `VERSION` to the newest tag on the [releases page](https://gitlab.com/dunn.dev/forgehand/-/releases). These steps are for x86-64; there is an arm64 binary too.
 
 ```bash
-VERSION=v0.4.1
+VERSION=v0.5.0
 curl -fLO "https://gitlab.com/api/v4/projects/dunn.dev%2Fforgehand/packages/generic/forgehand/$VERSION/forgehand-linux-amd64"
 sudo install -m 0755 forgehand-linux-amd64 /usr/local/bin/forgehand
 ```
@@ -47,7 +47,7 @@ You can [check its signature](docs/operations.md#verify-a-release) first. Then i
 
 ```bash
 go install gitlab.com/gitlab-org/fleeting/fleeting-artifact/cmd/fleeting-artifact@latest
-sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins "$(go env GOPATH)/bin/fleeting-artifact" install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.4
+sudo FLEETING_PLUGIN_PATH=/usr/local/lib/fleeting/plugins "$(go env GOPATH)/bin/fleeting-artifact" install registry.gitlab.com/dunn.dev/fleeting-plugin-libvirt:0.5
 sudo chmod -R go+rX /usr/local/lib/fleeting
 ```
 
@@ -117,7 +117,7 @@ Read the log with the command above. The message usually names the next step.
 | The job stays queued and the log is silent | `runs-on` must name labels that the scale set has. |
 | `connection preparation failed` | The VM got no address or its SSH port never opened. Check that the libvirt network is active and that `DHCPSERVER` is its address. |
 | `ready up preparation failed` | SSH refused the login, or `instance_ready_command` failed. Compare `username` and the image with [what the image needs](docs/configuration.md#what-any-image-needs). |
-| `the plugin refuses to create a VM` | The host has no room, for the reason after `cause=`. The jobs wait, and [a line says](docs/operations.md#the-log-while-a-host-is-full) when a VM is created again. |
+| `the plugin refuses to create a VM` | The host has no room or no free PCI device, as `cause=` says. The jobs wait, and [a line says](docs/operations.md#the-log-while-a-host-is-full) when a VM is created again. |
 | `no instance within instance_acquire_timeout` | The host is full, or the plugin cannot create VMs. Its errors are further up in the log. |
 | `runner retired` | GitHub no longer accepts that runner version: [build a new image](docs/operations.md#update-the-guest-image). |
 | `5 consecutive slots failed` | Jobs keep failing to start, so forgehand [stopped itself](docs/operations.md#failure-breaker). Fix the cause after `last:`. |

@@ -185,4 +185,5 @@ To offer VMs with a virtual TPM or a passed-through PCI device, add a scale set 
 
 - Give each scale set its own `name_prefix`. forgehand refuses one that is used twice, but cannot see a gitlab-runner on the same libvirt, which needs a different one too.
 - With `pci_devices`, set `max_instances` no higher than the number of addresses listed, and list no address in two scale sets.
+- A scale set whose device is not ready stops the others too, because forgehand ends when [one scale set cannot start](operations.md#restart). A device that is back on its normal driver after a reboot is enough for that. The plugin's docs say [what the server needs](https://gitlab.com/dunn.dev/fleeting-plugin-libvirt/-/blob/main/docs/configuration.md#pci-devices). To keep the others apart from it, run the PCI scale set in a forgehand of its own, with another config file, `STATE_DIRECTORY` and `listen_address`.
 - A passed-through device may keep state from one job to the next. Serve trusted repositories only.
