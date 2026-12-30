@@ -77,7 +77,7 @@ This needs a [fixed SSH key](configuration.md#a-fixed-ssh-key) in every scale se
 fh systemctl --user kill --kill-whom=main -s SIGUSR1 forgehand
 ```
 
-Wait until `fh systemctl --user is-active forgehand` prints `inactive`: idle VMs go first, and runners that are just starting must settle. Install the new binary and unit as in the README, then:
+Wait until `fh systemctl --user is-active forgehand` prints `inactive`: idle VMs go first, and runners that are just starting must settle. If it prints `activating`, no scale set serves yet, and systemd starts the daemon again after the signal: use `systemctl --user stop` instead. Install the new binary and unit as in the README, then:
 
 ```bash
 fh systemctl --user daemon-reload

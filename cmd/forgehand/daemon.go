@@ -320,8 +320,8 @@ func (u *unit) listenOnce(ctx context.Context) error {
 }
 
 // run serves every scale set until a signal arrives or a scale set's failure
-// breaker trips. One whose plugin does not start is retried beside the others;
-// run ends if no plugin starts, or if a scale set fails for another reason.
+// breaker trips. One whose plugin does not start is retried, whether others serve
+// or not; run ends if a scale set fails to start for another reason.
 // SIGQUIT, a tripped breaker and a failed start drain: idle runners go, running
 // jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
 // included.
