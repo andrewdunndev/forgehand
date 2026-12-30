@@ -118,7 +118,16 @@ func New(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, extr
 	return build(group, cfg, opts, func() {}, extra...)
 }
 
-func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, kill func(), extra ...taskscaler.Option) (*fleetImpl, error) {
+func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, kill func(), extra ...taskscaler.Option) (_ *fleetImpl, err error) {
+	if opts.Metrics != nil {
+		reg := &attempt{Registerer: opts.Metrics}
+		opts.Metrics = reg
+		defer func() {
+			if err != nil {
+				reg.undo()
+			}
+		}()
+	}
 	settings, err := settings(cfg)
 	if err != nil {
 		return nil, err
@@ -184,6 +193,27 @@ func build(group provider.InstanceGroup, cfg config.Autoscaler, opts Options, ki
 		return nil, fmt.Errorf("configuring taskscaler schedules: %w", err)
 	}
 	return &fleetImpl{ts: ts, cancel: cancel, kill: kill, restore: rs, gone: gone, coming: coming, log: log}, nil
+}
+
+// attempt remembers what one build registers, so that a failed one can be tried
+// again on the same registry.
+type attempt struct {
+	prometheus.Registerer
+	done []prometheus.Collector
+}
+
+func (a *attempt) Register(c prometheus.Collector) error {
+	err := a.Registerer.Register(c)
+	if err == nil {
+		a.done = append(a.done, c)
+	}
+	return err
+}
+
+func (a *attempt) undo() {
+	for _, c := range a.done {
+		a.Unregister(c)
+	}
 }
 
 // wrapGroup layers the daemon's behaviour over the plugin's group.
