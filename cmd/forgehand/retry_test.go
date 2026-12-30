@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -111,6 +112,18 @@ func TestAScaleSetThatCannotStartIsRetriedBesideTheOthers(t *testing.T) {
 			t.Error("a fleet was not shut down")
 		}
 	})
+}
+
+func TestAnOutdatedStatusIsNotSent(t *testing.T) {
+	r := newBrokenRig(t, testConfig(5), nil)
+	connected := make(chan struct{})
+	close(connected)
+	units := []*unit{{connected: connected}, {connected: connected}}
+	r.d.announceReady(context.Background(), units)
+	r.d.announceReady(context.Background(), units[:1])
+	if got := r.notified(); !slices.Equal(got, []string{"READY=1\nSTATUS=serving 2 scale sets"}) {
+		t.Errorf("notified %q, want the count of 2 alone", got)
+	}
 }
 
 func TestRunEndsWhenNoScaleSetCanStart(t *testing.T) {

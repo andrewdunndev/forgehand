@@ -85,6 +85,9 @@ type daemon struct {
 
 	notifyMu      sync.Mutex
 	notifyStopped bool
+	// notifyServing is the most scale sets announced as serving. A later, lower
+	// count comes from an announcement that waited longer and is out of date.
+	notifyServing int
 }
 
 func newDaemon(cfg *config.Config, d deps, log hclog.Logger) *daemon {
@@ -519,16 +522,16 @@ func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 	if all := len(d.cfg.ScaleSets); len(units) < all {
 		status = fmt.Sprintf("serving %d of %d scale sets; the log says why the rest cannot start", len(units), all)
 	}
-	d.notifyState(false, status)
+	d.notifyState(false, len(units), status)
 }
 
 // announceStopping tells the service manager the daemon is leaving, so the
 // unit reads as deactivating for as long as a drain takes.
 func (d *daemon) announceStopping(status string) {
-	d.notifyState(true, status)
+	d.notifyState(true, 0, status)
 }
 
-func (d *daemon) notifyState(stopping bool, status string) {
+func (d *daemon) notifyState(stopping bool, serving int, status string) {
 	if d.deps.notify == nil {
 		return
 	}
@@ -538,9 +541,10 @@ func (d *daemon) notifyState(stopping bool, status string) {
 	if stopping {
 		d.notifyStopped = true
 		state = "STOPPING=1\nSTATUS=" + status
-	} else if d.notifyStopped {
+	} else if d.notifyStopped || serving < d.notifyServing {
 		return
 	}
+	d.notifyServing = max(d.notifyServing, serving)
 	if err := d.deps.notify(state); err != nil {
 		d.log.Warn("notifying the service manager", "error", err)
 	}
