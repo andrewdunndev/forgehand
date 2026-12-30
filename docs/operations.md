@@ -43,7 +43,7 @@ The libvirt plugin's `reap_after`, with its timer installed, deletes VMs whose d
 | `SIGKILL`, or a crash | keep running | keep running | none |
 
 - A breaker that trips during `SIGQUIT` or `SIGUSR1` does not cut it short, but makes the exit code 1. So does a stop that takes longer than `shutdown_timeout`.
-- Without a fixed key, `SIGUSR1` is ignored and logged as an error. It is also ignored until every scale set has started: send it again then.
+- Without a fixed key, `SIGUSR1` is ignored and logged as an error. It is also ignored during the start, until each scale set has started or failed to: send it again then.
 - While running jobs finish, only `SIGTERM` and `SIGINT` have an effect. They end the wait and stop the jobs:
 
 ```bash
@@ -54,7 +54,9 @@ fh systemctl --user kill --kill-whom=main -s SIGTERM forgehand
 
 ## Restart
 
-At start, forgehand retries for a few minutes when GitHub cannot be reached, answers with a server error or limits the rate. Most other errors end it at once. If one scale set cannot start, those already serving finish their running jobs, and the daemon exits with code 1. With `Type=notify`, as in the example unit, the service counts as started once every scale set is connected to GitHub.
+At start, forgehand retries for a few minutes when GitHub cannot be reached, answers with a server error or limits the rate. Most other errors end it at once, those that `forgehand check` finds among them: scale sets already serving finish their running jobs, and the daemon exits with code 1. With `Type=notify`, as in the example unit, the service counts as started once every scale set that could start is connected to GitHub.
+
+If the plugin of one scale set does not start, for example because its PCI device is not ready or a `plugin_config` key is wrong, the others serve without it. forgehand logs the reason as `scale set cannot start` and tries again, first after 5 seconds and in the end every 5 minutes. A cause outside the configuration therefore needs no restart once it is fixed; a change to the configuration does. Meanwhile `systemctl status` shows `serving 1 of 2 scale sets`, and the alert `ForgehandNotServing` fires for that scale set after about 30 minutes. If no scale set can start, the daemon exits with code 1.
 
 Without a fixed SSH key, a start deletes the VMs that an earlier run left, and their jobs are lost. With one, it takes them over:
 
@@ -124,7 +126,7 @@ With `listen_address` set, forgehand serves Prometheus metrics at `/metrics`. Th
 | Alert | Fires after 30 minutes in which |
 |---|---|
 | `ForgehandHostFull` | jobs wait, none starts, and the plugin now refuses to create VMs: the host has no room or no free PCI device |
-| `ForgehandNotServing` | jobs wait and none starts for any other reason, GitHub answers no polls, or the daemon is down |
+| `ForgehandNotServing` | jobs wait and none starts for any other reason, a scale set cannot start, GitHub answers no polls, or the daemon is down |
 | `GitlabRunnerNotServing` | the same for a gitlab-runner with a fleeting plugin; it cannot tell a full host from a broken one |
 
 The two forgehand alerts share the recording rule `forgehand:not_serving`, so install all three rules together. When the cause changes during a wait, the alert changes with it and the 30 minutes do not start again. An `admit_command` that fails for any reason counts as a refusal, so if `ForgehandHostFull` fires on a host with room, read the cause in the log.

@@ -34,7 +34,10 @@ const (
 	closeTimeout = 10 * time.Second
 	// startRetries lasts over four minutes between the reconnect delays, so
 	// failing starts do not reach the example unit's start limit.
-	startRetries  = 7
+	startRetries = 7
+	// fleetRetryMax is the longest pause between two starts of a scale set
+	// whose plugin does not start.
+	fleetRetryMax = 5 * time.Minute
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
 )
@@ -69,6 +72,7 @@ type daemon struct {
 	log  hclog.Logger
 
 	reconnectMin, reconnectMax time.Duration
+	fleetRetryMax              time.Duration
 	sweepInterval              time.Duration
 	sweepAttempts              int
 	metricsAddr                string
@@ -86,7 +90,7 @@ type daemon struct {
 func newDaemon(cfg *config.Config, d deps, log hclog.Logger) *daemon {
 	return &daemon{
 		cfg: cfg, deps: d, log: log,
-		reconnectMin: reconnectMin, reconnectMax: reconnectMax,
+		reconnectMin: reconnectMin, reconnectMax: reconnectMax, fleetRetryMax: fleetRetryMax,
 		sweepInterval: sweepInterval, sweepAttempts: sweepAttempts,
 	}
 }
@@ -124,6 +128,8 @@ type unit struct {
 	fleet       fleet.Fleet
 	scaler      *scaler.Scaler
 	serving     *serving
+	metrics     prometheus.Registerer
+	onFailed    func(reason string)
 	log         hclog.Logger
 	d           *daemon
 	listened    chan struct{}
@@ -132,9 +138,14 @@ type unit struct {
 }
 
 // start brings one scale set up. lookup bounds only the scale set lookup; the
-// unit itself lives on ctx.
+// unit itself lives on ctx. An error with a unit is one that startFleet may get
+// past later; an error without one is a mistake that check finds too, or GitHub
+// that cannot be reached.
 func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics prometheus.Registerer) (*unit, error) {
 	log := d.log.With("scaleset", cfg.Name)
+	if err := d.checkLocal(cfg, io.Discard); err != nil {
+		return nil, err
+	}
 	api, err := d.deps.newAPI(cfg)
 	if err != nil {
 		return nil, err
@@ -164,39 +175,47 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 		api:       api,
 		set:       set,
 		serving:   d.serving[cfg.Name],
+		metrics:   metrics,
 		sessions:  &sessions{},
 		log:       log,
 		d:         d,
 		listened:  make(chan struct{}),
 		connected: make(chan struct{}),
 	}
-	onFailed, err := slotFailures(metrics, cfg.Name)
-	if err != nil {
+	if u.onFailed, err = slotFailures(metrics, cfg.Name); err != nil {
 		return nil, err
 	}
-	sw := sweeper{reg: api, log: log, interval: d.sweepInterval, attempts: d.sweepAttempts}
+	return u, u.startFleet(ctx)
+}
+
+// startFleet starts the plugin and the scaler on it. After an error it can be
+// called again.
+func (u *unit) startFleet(ctx context.Context) error {
+	d, cfg := u.d, u.cfg
+	sw := sweeper{reg: u.api, log: u.log, interval: d.sweepInterval, attempts: d.sweepAttempts}
 	opts := fleet.Options{
-		Logger:     log,
+		Logger:     u.log,
 		Name:       cfg.Name,
-		Metrics:    metrics,
+		Metrics:    u.metrics,
 		Wait:       u.serving.wait,
 		OnLeftover: func(id string) { sw.remove(ctx, id) },
 	}
 	if cfg.Autoscaler.ConnectorConfig.UseStaticCredentials {
 		opts.StateDir = filepath.Join(os.Getenv("STATE_DIRECTORY"), cfg.Name)
 	}
-	u.fleet, err = d.deps.startFleet(cfg.Autoscaler, opts)
+	fl, err := d.deps.startFleet(cfg.Autoscaler, opts)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	u.fleet = fl
 	u.scaler = scaler.New(scaler.Config{
 		MaxInstances:           cfg.Autoscaler.MaxInstances,
 		ListenTimeout:          time.Duration(cfg.Runner.ListenTimeout),
 		IdleTimeout:            time.Duration(cfg.Runner.IdleTimeout),
 		InstanceAcquireTimeout: time.Duration(cfg.Autoscaler.InstanceAcquireTimeout),
-		Logger:                 log,
+		Logger:                 u.log,
 		Now:                    d.now,
-		OnSlotFailed:           onFailed,
+		OnSlotFailed:           u.onFailed,
 		OnJobStarted:           u.serving.started.Inc,
 		OnJobQueued:            func(t time.Duration) { u.serving.queued.Observe(t.Seconds()) },
 		OnWaiting: func(jobs int) {
@@ -206,8 +225,33 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 			u.serving.waiting.Set(float64(jobs))
 			u.serving.wait.Jobs(jobs)
 		},
-	}, u.sessions, api, u.fleet, d.deps.newRunner(cfg, api, set.ID, log))
-	return u, nil
+	}, u.sessions, u.api, u.fleet, d.deps.newRunner(cfg, u.api, u.set.ID, u.log))
+	return nil
+}
+
+// retryFleet calls startFleet with a doubling delay until it succeeds or ctx
+// ends, and reports whether it did. It logs a cause once, not at every try.
+func (u *unit) retryFleet(ctx, retry context.Context, cause error) bool {
+	delay := u.d.reconnectMin
+	for {
+		select {
+		case <-retry.Done():
+			return false
+		case <-time.After(delay):
+		}
+		err := u.startFleet(ctx)
+		if err == nil {
+			u.log.Info("scale set started after earlier failures")
+			return true
+		}
+		delay = min(delay*2, u.d.fleetRetryMax)
+		if err.Error() != cause.Error() {
+			u.log.Error("scale set still cannot start, for another reason", "error", err)
+			cause = err
+		} else {
+			u.log.Debug("scale set still cannot start", "error", err, "in", delay)
+		}
+	}
 }
 
 // slotFailures registers the counter of failed slots by reason and returns the
@@ -271,10 +315,12 @@ func (u *unit) listenOnce(ctx context.Context) error {
 	return l.Run(ctx, polled{u.scaler, u.serving.lastPoll})
 }
 
-// run serves every scale set until a signal arrives, a scale set's failure
-// breaker trips or one fails to start. SIGQUIT, a tripped breaker and a failed
-// start drain: idle runners go, running jobs finish. SIGTERM and SIGINT stop
-// within shutdown_timeout, running jobs included.
+// run serves every scale set until a signal arrives or a scale set's failure
+// breaker trips. One whose plugin does not start is retried beside the others;
+// run ends if no plugin starts, or if a scale set fails for another reason.
+// SIGQUIT, a tripped breaker and a failed start drain: idle runners go, running
+// jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
+// included.
 func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 	if os.Getenv("STATE_DIRECTORY") == "" {
 		for _, s := range d.cfg.ScaleSets {
@@ -307,14 +353,22 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 
 	var units []*unit
 	fatal := make(chan error, len(d.cfg.ScaleSets))
+	serve := func(u *unit) {
+		units = append(units, u)
+		go u.listen(ctx)
+		go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
+	}
+	type failure struct {
+		u   *unit
+		err error
+	}
+	var failed []failure
 	for _, s := range d.cfg.ScaleSets {
 		u, interrupted, err := d.starting(ctx, s, metrics, sigs)
 		// A scale set that started serves even as a signal arrives: its fleet
 		// may hold adopted VMs with running jobs, which a drain must wait for.
-		if u != nil {
-			units = append(units, u)
-			go u.listen(ctx)
-			go u.scaler.Run(ctx, func(err error) { fatal <- u.wrap(err) })
+		if u != nil && err == nil {
+			serve(u)
 		}
 		if interrupted != nil {
 			d.log.Info("signal received during startup", "signal", interrupted)
@@ -331,6 +385,10 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 			}
 			return err
 		}
+		if u != nil && err != nil {
+			failed = append(failed, failure{u, err})
+			continue
+		}
 		if err != nil {
 			err = fmt.Errorf("scaleset %q: %w", s.Name, err)
 			// Scale sets already serving may hold running jobs.
@@ -345,15 +403,66 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		}
 	}
 
+	if len(units) == 0 {
+		var errs []error
+		for _, f := range failed {
+			errs = append(errs, f.u.wrap(f.err))
+		}
+		d.announceStopping("no scale set could start")
+		return errors.Join(errs...)
+	}
+
+	retry, stopRetries := context.WithCancel(ctx)
+	defer stopRetries()
+	late := make(chan *unit, len(failed))
+	var retries sync.WaitGroup
+	for _, f := range failed {
+		f.u.log.Error("scale set cannot start: serving the others and trying it again", "error", f.err)
+		retries.Add(1)
+		go func() {
+			defer retries.Done()
+			if f.u.retryFleet(ctx, retry, f.err) {
+				late <- f.u
+			}
+		}()
+	}
+	// endRetries lets a start under way finish, for up to shutdown_timeout, as
+	// its fleet may hold adopted VMs with running jobs.
+	endRetries := func(sig os.Signal) {
+		stopRetries()
+		go func() { retries.Wait(); close(late) }()
+		timeout := time.After(d.cfg.ShutdownDuration())
+		for {
+			select {
+			case u, ok := <-late:
+				if !ok {
+					return
+				}
+				serve(u)
+			case <-timeout:
+				go func() {
+					for u := range late {
+						d.discard(u, sig)
+					}
+				}()
+				return
+			}
+		}
+	}
+
 	go d.announceReady(ctx, slices.Clone(units))
 
 	handoff := false
 wait:
 	for {
 		select {
+		case u := <-late:
+			serve(u)
+			go d.announceReady(ctx, slices.Clone(units))
 		case err = <-fatal:
 			d.log.Error("failure breaker tripped, draining", "error", err)
 			d.announceStopping("draining after the failure breaker tripped")
+			endRetries(nil)
 			// Every tripped scale set is in the exit error however the drain ends.
 			_, err = d.drain(units, sigs, fatal, false)
 			break wait
@@ -363,6 +472,7 @@ wait:
 			case syscall.SIGQUIT:
 				d.drainRequested.Store(true)
 				d.announceStopping("draining")
+				endRetries(sig)
 				_, err = d.drain(units, sigs, fatal, false)
 				break wait
 			case syscall.SIGUSR1:
@@ -372,12 +482,14 @@ wait:
 				}
 				d.drainRequested.Store(true)
 				d.announceStopping("handing off")
+				endRetries(sig)
 				var forced bool
 				forced, err = d.drain(units, sigs, fatal, true)
 				handoff = !forced
 				break wait
 			default:
 				d.announceStopping("stopping")
+				endRetries(sig)
 				break wait
 			}
 		}
@@ -393,8 +505,8 @@ wait:
 }
 
 // announceReady tells the service manager the daemon is up once every scale set
-// holds a message session, so a unit that cannot reach GitHub never reads as
-// started.
+// in units holds a message session, so a unit that cannot reach GitHub never
+// reads as started.
 func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 	for _, u := range units {
 		select {
@@ -403,7 +515,11 @@ func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 			return
 		}
 	}
-	d.notifyState(false, fmt.Sprintf("serving %d scale sets", len(units)))
+	status := fmt.Sprintf("serving %d scale sets", len(units))
+	if all := len(d.cfg.ScaleSets); len(units) < all {
+		status = fmt.Sprintf("serving %d of %d scale sets; the log says why the rest cannot start", len(units), all)
+	}
+	d.notifyState(false, status)
 }
 
 // announceStopping tells the service manager the daemon is leaving, so the
@@ -432,9 +548,8 @@ func (d *daemon) notifyState(stopping bool, status string) {
 
 // starting runs start while watching for a signal. A signal cancels the scale
 // set lookup, leaving the scale sets already serving as they are, and waits up
-// to shutdown_timeout for start to return. A start that returns later has its
-// fleet shut down, except after SIGQUIT when it keeps restart state: that would
-// delete adopted VMs with running jobs.
+// to shutdown_timeout for start to return. A start that returns later goes to
+// discard.
 func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prometheus.Registerer, sigs <-chan os.Signal) (*unit, os.Signal, error) {
 	lookup, stopLookup := context.WithCancel(ctx)
 	defer stopLookup()
@@ -453,26 +568,39 @@ func (d *daemon) starting(ctx context.Context, cfg config.ScaleSet, metrics prom
 			return r.u, nil, r.err
 		case sig := <-sigs:
 			if sig == syscall.SIGUSR1 {
-				d.log.Error("ignoring SIGUSR1 during startup; send it again once every scale set has started")
+				d.log.Error("ignoring SIGUSR1 during startup; send it again once the start is over")
 				continue
 			}
 			stopLookup()
 			select {
 			case r := <-res:
+				if r.err != nil {
+					return nil, sig, nil
+				}
 				return r.u, sig, nil
 			case <-time.After(d.cfg.ShutdownDuration()):
-				keep := sig == syscall.SIGQUIT && cfg.Autoscaler.ConnectorConfig.UseStaticCredentials
 				go func() {
-					if late := <-res; late.u != nil && !keep {
-						ctx, stop := context.WithTimeout(context.Background(), d.cfg.ShutdownDuration())
-						defer stop()
-						late.u.fleet.Shutdown(ctx)
+					if late := <-res; late.err == nil {
+						d.discard(late.u, sig)
 					}
 				}()
 				return nil, sig, nil
 			}
 		}
 	}
+}
+
+// discard shuts down a fleet that started too late to be served. Unless sig
+// stops running jobs, one with restart state is left as it is: a shutdown would
+// delete adopted VMs with running jobs.
+func (d *daemon) discard(u *unit, sig os.Signal) {
+	forceful := sig == syscall.SIGTERM || sig == syscall.SIGINT
+	if !forceful && u.cfg.Autoscaler.ConnectorConfig.UseStaticCredentials {
+		return
+	}
+	ctx, stop := context.WithTimeout(context.Background(), d.cfg.ShutdownDuration())
+	defer stop()
+	u.fleet.Shutdown(ctx)
 }
 
 // serveMetrics serves the taskscaler and fleeting collectors on listen_address

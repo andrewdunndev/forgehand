@@ -8,7 +8,7 @@ StartLimitIntervalSec=10min
 StartLimitBurst=5
 
 [Service]
-# READY=1 comes once every scale set holds a message session. A start that gets
+# READY=1 comes once every scale set that could start holds a message session. A start that gets
 # no further is killed at TimeoutStartSec and restarted, so a start that fails
 # never reads as active, and a drain or handoff reads as deactivating.
 # Update the unit and the binary together.

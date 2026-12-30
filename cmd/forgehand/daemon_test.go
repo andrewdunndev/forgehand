@@ -169,8 +169,9 @@ func newRig(t *testing.T, cfg *config.Config) *rig {
 	}
 	log := hclog.New(&hclog.LoggerOptions{Output: r.out, Level: hclog.Debug})
 	r.d = newDaemon(cfg, deps{
-		hostname: "testhost",
-		newAPI:   func(config.ScaleSet) (github.API, error) { return api, nil },
+		hostname:   "testhost",
+		newAPI:     func(config.ScaleSet) (github.API, error) { return api, nil },
+		lookPlugin: func(plugin string) (string, error) { return plugin, nil },
 		startFleet: func(_ config.Autoscaler, o fleet.Options) (fleet.Fleet, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
