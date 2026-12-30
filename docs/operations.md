@@ -60,6 +60,8 @@ If the plugin of one scale set does not start, for example because its PCI devic
 
 If no scale set can start, forgehand goes on trying too, but the service does not count as started: `systemctl start` waits, and systemd restarts the daemon every 10 minutes (`TimeoutStartSec`). Read the log if a start hangs. After a mistake in `plugin_config`, correct it and restart the service.
 
+A job queued while its scale set was down can start some minutes after the recovery. GitHub may have given up assigning it, which the log shows as `job completed` with an empty `runner` and `result=canceled`, and offers it again later. Leave it queued.
+
 Without a fixed SSH key, a start deletes the VMs that an earlier run left, and their jobs are lost. With one, it takes them over:
 
 - A VM that runs a job keeps running until GitHub reports the job complete, even if its runner has already exited. forgehand then asks GitHub every 30 seconds.
