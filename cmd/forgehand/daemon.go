@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -37,7 +38,7 @@ const (
 	startRetries = 7
 	// fleetRetryMax is the longest pause between two starts of a scale set
 	// whose plugin does not start.
-	fleetRetryMax = 5 * time.Minute
+	fleetRetryMax = time.Minute
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
 )
@@ -188,16 +189,16 @@ func (d *daemon) start(ctx, lookup context.Context, cfg config.ScaleSet, metrics
 	if u.onFailed, err = slotFailures(metrics, cfg.Name); err != nil {
 		return nil, err
 	}
-	return u, u.startFleet(ctx)
+	return u, u.startFleet(ctx, u.log)
 }
 
 // startFleet starts the plugin and the scaler on it. After an error it can be
 // called again.
-func (u *unit) startFleet(ctx context.Context) error {
+func (u *unit) startFleet(ctx context.Context, log hclog.Logger) error {
 	d, cfg := u.d, u.cfg
 	sw := sweeper{reg: u.api, log: u.log, interval: d.sweepInterval, attempts: d.sweepAttempts}
 	opts := fleet.Options{
-		Logger:     u.log,
+		Logger:     log,
 		Name:       cfg.Name,
 		Metrics:    u.metrics,
 		Wait:       u.serving.wait,
@@ -242,7 +243,7 @@ func (u *unit) retryFleet(ctx, retry context.Context, cause error) bool {
 			return false
 		case <-time.After(delay):
 		}
-		err := u.startFleet(ctx)
+		err := u.startFleet(ctx, retryLogger{u.log})
 		if err == nil {
 			u.log.Info("scale set started after earlier failures")
 			return true
@@ -319,8 +320,8 @@ func (u *unit) listenOnce(ctx context.Context) error {
 }
 
 // run serves every scale set until a signal arrives or a scale set's failure
-// breaker trips. One whose plugin does not start is retried beside the others;
-// run ends if no plugin starts, or if a scale set fails for another reason.
+// breaker trips. One whose plugin does not start is retried, whether others serve
+// or not; run ends if a scale set fails to start for another reason.
 // SIGQUIT, a tripped breaker and a failed start drain: idle runners go, running
 // jobs finish. SIGTERM and SIGINT stop within shutdown_timeout, running jobs
 // included.
@@ -406,21 +407,12 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		}
 	}
 
-	if len(units) == 0 {
-		var errs []error
-		for _, f := range failed {
-			errs = append(errs, f.u.wrap(f.err))
-		}
-		d.announceStopping("no scale set could start")
-		return errors.Join(errs...)
-	}
-
 	retry, stopRetries := context.WithCancel(ctx)
 	defer stopRetries()
 	late := make(chan *unit, len(failed))
 	var retries sync.WaitGroup
 	for _, f := range failed {
-		f.u.log.Error("scale set cannot start: serving the others and trying it again", "error", f.err)
+		f.u.log.Error("scale set cannot start: trying it again", "at_least_every", d.fleetRetryMax, "error", f.err)
 		retries.Add(1)
 		go func() {
 			defer retries.Done()
@@ -509,7 +501,8 @@ wait:
 
 // announceReady tells the service manager the daemon is up once every scale set
 // in units holds a message session, so a unit that cannot reach GitHub never
-// reads as started.
+// reads as started. With no units it sets the status alone: the service manager
+// goes on waiting, and restarts the daemon at the unit's start timeout.
 func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 	for _, u := range units {
 		select {
@@ -519,8 +512,14 @@ func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 		}
 	}
 	status := fmt.Sprintf("serving %d scale sets", len(units))
-	if all := len(d.cfg.ScaleSets); len(units) < all {
-		status = fmt.Sprintf("serving %d of %d scale sets; the log says why the rest cannot start", len(units), all)
+	var down []string
+	for _, s := range d.cfg.ScaleSets {
+		if !slices.ContainsFunc(units, func(u *unit) bool { return u.name == s.Name }) {
+			down = append(down, s.Name)
+		}
+	}
+	if len(down) > 0 {
+		status = fmt.Sprintf("serving %d of %d scale sets; see the log for why these cannot start: %s", len(units), len(d.cfg.ScaleSets), strings.Join(down, ", "))
 	}
 	d.notifyState(false, len(units), status)
 }
@@ -543,6 +542,8 @@ func (d *daemon) notifyState(stopping bool, serving int, status string) {
 		state = "STOPPING=1\nSTATUS=" + status
 	} else if d.notifyStopped || serving < d.notifyServing {
 		return
+	} else if serving == 0 {
+		state = "STATUS=" + status
 	}
 	d.notifyServing = max(d.notifyServing, serving)
 	if err := d.deps.notify(state); err != nil {

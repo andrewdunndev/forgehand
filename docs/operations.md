@@ -56,7 +56,9 @@ fh systemctl --user kill --kill-whom=main -s SIGTERM forgehand
 
 At start, forgehand retries for a few minutes when GitHub cannot be reached, answers with a server error or limits the rate. Most other errors end it at once, those that `forgehand check` finds among them: scale sets already serving finish their running jobs, and the daemon exits with code 1. With `Type=notify`, as in the example unit, the service counts as started once every scale set that could start is connected to GitHub.
 
-If the plugin of one scale set does not start, for example because its PCI device is not ready or a `plugin_config` key is wrong, the others serve without it. forgehand logs the reason as `scale set cannot start` and tries again, first after 5 seconds and in the end every 5 minutes. A cause outside the configuration therefore needs no restart once it is fixed; a change to the configuration does. Meanwhile `systemctl status` shows `serving 1 of 2 scale sets`, and the alert `ForgehandNotServing` fires for that scale set after about 30 minutes. If no scale set can start, the daemon exits with code 1.
+If the plugin of one scale set does not start, for example because its PCI device is not ready or a `plugin_config` key is wrong, the others serve without it. forgehand logs the reason as `scale set cannot start` and tries again, first after 5 seconds and in the end every minute. A cause outside the configuration therefore needs no restart once it is fixed; a change to the configuration does. Meanwhile `systemctl status` shows `serving 1 of 2 scale sets` and names the one that is down, and the alert `ForgehandNotServing` fires for that scale set after about 30 minutes.
+
+If no scale set can start, forgehand goes on trying too, but the service does not count as started: `systemctl start` waits, and systemd restarts the daemon every 10 minutes (`TimeoutStartSec`). Read the log if a start hangs. After a mistake in `plugin_config`, correct it and restart the service.
 
 Without a fixed SSH key, a start deletes the VMs that an earlier run left, and their jobs are lost. With one, it takes them over:
 
@@ -75,7 +77,7 @@ This needs a [fixed SSH key](configuration.md#a-fixed-ssh-key) in every scale se
 fh systemctl --user kill --kill-whom=main -s SIGUSR1 forgehand
 ```
 
-Wait until `fh systemctl --user is-active forgehand` prints `inactive`: idle VMs go first, and runners that are just starting must settle. Install the new binary and unit as in the README, then:
+Wait until `fh systemctl --user is-active forgehand` prints `inactive`: idle VMs go first, and runners that are just starting must settle. If it prints `activating`, no scale set serves yet, and systemd starts the daemon again after the signal: use `systemctl --user stop` instead. Install the new binary and unit as in the README, then:
 
 ```bash
 fh systemctl --user daemon-reload
@@ -110,7 +112,7 @@ With `listen_address` set, forgehand serves Prometheus metrics at `/metrics`. Th
 
 | Metric | Meaning |
 |---|---|
-| `forgehand_waiting_jobs` | assigned jobs with no runner yet, up to `max_instances`; 0 while the daemon stops on request |
+| `forgehand_waiting_jobs` | assigned jobs with no runner yet, up to `max_instances`; 0 while the daemon stops on request, and for a scale set that cannot start, whose jobs wait at GitHub unseen |
 | `forgehand_started_jobs_total` | jobs that a runner started; one taken over after a restart is not counted again |
 | `forgehand_last_poll_timestamp_seconds` | when GitHub last answered; about once a minute even when idle, and 0 before the first answer |
 | `forgehand_prepare_failures_total` | VMs that never became ready, by `stage`: `connect_info` (no address or SSH port) or `ready_command` |

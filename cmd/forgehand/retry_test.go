@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/actions/scaleset"
+	"github.com/hashicorp/go-hclog"
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 	"gitlab.com/dunn.dev/forgehand/internal/fleet"
 	"gitlab.com/dunn.dev/forgehand/internal/fleettest"
 )
 
-const partlyNote = "READY=1\nSTATUS=serving 1 of 2 scale sets; the log says why the rest cannot start"
+const partlyNote = "READY=1\nSTATUS=serving 1 of 2 scale sets; see the log for why these cannot start: pci"
 
 // brokenRig has a scale set "example" that starts and one "pci" whose plugin
 // answers each start with what start returns for its number, from 1 on.
@@ -44,6 +45,7 @@ func newBrokenRig(t *testing.T, cfg *config.Config, start func(try int) error) *
 		b.tries = append(b.tries, time.Now())
 		n := len(b.tries)
 		b.mu.Unlock()
+		o.Logger.Info("instance rate limiting")
 		if err := start(n); err != nil {
 			return nil, err
 		}
@@ -76,7 +78,7 @@ func TestAScaleSetThatCannotStartIsRetriedBesideTheOthers(t *testing.T) {
 			}
 			return nil
 		})
-		b.d.reconnectMin, b.d.fleetRetryMax = 5*time.Second, 5*time.Minute
+		b.d.reconnectMin = 5 * time.Second
 		b.start()
 		b.wait("READY without the broken scale set", func() bool { return slices.Contains(b.notified(), partlyNote) })
 		if n := b.sessions(); n != 1 {
@@ -89,13 +91,14 @@ func TestAScaleSetThatCannotStartIsRetriedBesideTheOthers(t *testing.T) {
 		if len(tries) != 21 {
 			t.Fatalf("%d starts, want 21", len(tries))
 		}
-		if first, last := tries[1].Sub(tries[0]), tries[20].Sub(tries[19]); first < 5*time.Second || first > 6*time.Second || last != 5*time.Minute {
-			t.Errorf("pauses went from %s to %s, want 5s to 5m", first, last)
+		if first, last := tries[1].Sub(tries[0]), tries[20].Sub(tries[19]); first < 5*time.Second || first > 6*time.Second || last != time.Minute {
+			t.Errorf("pauses went from %s to %s, want 5s to 1m", first, last)
 		}
 		for line, want := range map[string]int{
-			"[ERROR] scale set cannot start: serving the others":       1,
-			"[ERROR] scale set still cannot start, for another reason": 1,
-			"scale set started after earlier failures":                 1,
+			"[ERROR] scale set cannot start: trying it again: scaleset=pci at_least_every=1m0s": 1,
+			"[ERROR] scale set still cannot start, for another reason":                          1,
+			"scale set started after earlier failures":                                          1,
+			"[INFO]  instance rate limiting":                                                    1,
 		} {
 			if got := strings.Count(b.out.String(), line); got != want {
 				t.Errorf("%q logged %d times, want %d", line, got, want)
@@ -118,7 +121,7 @@ func TestAnOutdatedStatusIsNotSent(t *testing.T) {
 	r := newBrokenRig(t, testConfig(5), nil)
 	connected := make(chan struct{})
 	close(connected)
-	units := []*unit{{connected: connected}, {connected: connected}}
+	units := []*unit{{name: "pci", connected: connected}, {name: "example", connected: connected}}
 	r.d.announceReady(context.Background(), units)
 	r.d.announceReady(context.Background(), units[:1])
 	if got := r.notified(); !slices.Equal(got, []string{"READY=1\nSTATUS=serving 2 scale sets"}) {
@@ -126,18 +129,69 @@ func TestAnOutdatedStatusIsNotSent(t *testing.T) {
 	}
 }
 
-func TestRunEndsWhenNoScaleSetCanStart(t *testing.T) {
+func TestADaemonWithNoScaleSetServingWaitsForOne(t *testing.T) {
+	const none = "serving 0 of 2 scale sets; see the log for why these cannot start: pci, example"
 	synctest.Test(t, func(t *testing.T) {
 		b := newBrokenRig(t, testConfig(5), nil)
+		fixed := make(chan struct{})
 		b.d.deps.startFleet = func(_ config.Autoscaler, o fleet.Options) (fleet.Fleet, error) {
-			return nil, errors.New("no plugin for " + o.Name)
+			select {
+			case <-fixed:
+			default:
+				return nil, errors.New("no plugin for " + o.Name)
+			}
+			if o.Name == "pci" {
+				return nil, errors.New("bound to the host's driver")
+			}
+			return b.fl, nil
 		}
 		b.start()
-		err, ok := b.result(time.Second)
-		if !ok || err == nil || !strings.Contains(err.Error(), `scaleset "pci": no plugin for pci`) || !strings.Contains(err.Error(), `scaleset "example": no plugin for example`) {
-			t.Fatalf("run = %v (returned %v), want both failures", err, ok)
+		time.Sleep(time.Hour)
+		if err, ok := b.result(0); ok {
+			t.Fatalf("run returned (%v)", err)
 		}
+		if got := b.notified(); !slices.Equal(got, []string{"STATUS=" + none}) {
+			t.Errorf("notified %q, want the status alone: nothing serves", got)
+		}
+		close(fixed)
+		time.Sleep(time.Minute)
+		b.wait("READY", func() bool { return slices.Contains(b.notified(), partlyNote) })
+		b.sigs <- syscall.SIGTERM
+		b.wantStopped(5 * time.Second)
 	})
+}
+
+// What systemd does at TimeoutStartSec, with the unit's KillSignal.
+func TestSignalsEndADaemonWithNoScaleSetServing(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBrokenRig(t, testConfig(5), nil)
+				b.d.deps.startFleet = func(config.Autoscaler, fleet.Options) (fleet.Fleet, error) {
+					return nil, errors.New("no plugin")
+				}
+				b.start()
+				time.Sleep(10 * time.Minute)
+				b.sigs <- sig
+				b.wantStopped(time.Second)
+			})
+		})
+	}
+}
+
+func TestARetryLogsTheLinesOfAPluginStartAtDebug(t *testing.T) {
+	var out strings.Builder
+	log := retryLogger{hclog.New(&hclog.LoggerOptions{Output: &out})}.Named("fleeting-plugin").With("group", "g")
+	log.Info("instance rate limiting")
+	log.Info("plugin process exited")
+	if out.Len() > 0 {
+		t.Errorf("logged %q", out.String())
+	}
+	log.Error("plugin process exited")
+	log.Info("instance update")
+	if got := strings.Count(out.String(), "\n"); got != 2 {
+		t.Errorf("%d lines, want the error and the other line:\n%s", got, out.String())
+	}
 }
 
 func TestAMistakeThatCheckFindsEndsRun(t *testing.T) {
