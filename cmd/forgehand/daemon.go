@@ -35,10 +35,7 @@ const (
 	closeTimeout = 10 * time.Second
 	// startRetries lasts over four minutes between the reconnect delays, so
 	// failing starts do not reach the example unit's start limit.
-	startRetries = 7
-	// fleetRetryMax is the longest pause between two starts of a scale set
-	// whose plugin does not start.
-	fleetRetryMax = time.Minute
+	startRetries  = 7
 	sweepInterval = 10 * time.Second
 	sweepAttempts = 30
 )
@@ -86,15 +83,15 @@ type daemon struct {
 
 	notifyMu      sync.Mutex
 	notifyStopped bool
-	// notifyServing is the most scale sets announced as serving. A later, lower
-	// count comes from an announcement that waited longer and is out of date.
-	notifyServing int
+	// notifyUnits are the scale sets announced as started. A later, shorter
+	// list comes from an announcement that waited longer and is out of date.
+	notifyUnits []*unit
 }
 
 func newDaemon(cfg *config.Config, d deps, log hclog.Logger) *daemon {
 	return &daemon{
 		cfg: cfg, deps: d, log: log,
-		reconnectMin: reconnectMin, reconnectMax: reconnectMax, fleetRetryMax: fleetRetryMax,
+		reconnectMin: reconnectMin, reconnectMax: reconnectMax, fleetRetryMax: fleet.RetryMax,
 		sweepInterval: sweepInterval, sweepAttempts: sweepAttempts,
 	}
 }
@@ -353,6 +350,7 @@ func (d *daemon) run(ctx context.Context, sigs <-chan os.Signal) error {
 		if d.serving[s.Name], err = newServing(metrics, d.log.With("scaleset", s.Name), s.Name); err != nil {
 			return err
 		}
+		d.serving[s.Name].wait.Changed = d.announceCreates
 	}
 
 	var units []*unit
@@ -511,41 +509,69 @@ func (d *daemon) announceReady(ctx context.Context, units []*unit) {
 			return
 		}
 	}
-	status := fmt.Sprintf("serving %d scale sets", len(units))
-	var down []string
+	d.notifyMu.Lock()
+	defer d.notifyMu.Unlock()
+	if len(units) < len(d.notifyUnits) {
+		return
+	}
+	d.notifyUnits = units
+	d.notifyStatus()
+}
+
+// announceCreates updates the status when a started scale set can no longer
+// create VMs, or can again. Before the first is announced there is none to
+// update.
+func (d *daemon) announceCreates() {
+	d.notifyMu.Lock()
+	defer d.notifyMu.Unlock()
+	if len(d.notifyUnits) > 0 {
+		d.notifyStatus()
+	}
+}
+
+// notifyStatus sends which scale sets serve now, unless the daemon is stopping.
+// The caller holds notifyMu, so the last status sent is the newest.
+func (d *daemon) notifyStatus() {
+	if d.notifyStopped {
+		return
+	}
+	var down, faulty, why []string
 	for _, s := range d.cfg.ScaleSets {
-		if !slices.ContainsFunc(units, func(u *unit) bool { return u.name == s.Name }) {
+		if !slices.ContainsFunc(d.notifyUnits, func(u *unit) bool { return u.name == s.Name }) {
 			down = append(down, s.Name)
+		} else if d.serving[s.Name].wait.Faulty() {
+			faulty = append(faulty, s.Name)
 		}
 	}
 	if len(down) > 0 {
-		status = fmt.Sprintf("serving %d of %d scale sets; see the log for why these cannot start: %s", len(units), len(d.cfg.ScaleSets), strings.Join(down, ", "))
+		why = append(why, "why these cannot start: "+strings.Join(down, ", "))
 	}
-	d.notifyState(false, len(units), status)
+	if len(faulty) > 0 {
+		why = append(why, "why these cannot create VMs: "+strings.Join(faulty, ", "))
+	}
+	status := fmt.Sprintf("STATUS=serving %d scale sets", len(d.notifyUnits))
+	if len(why) > 0 {
+		status = fmt.Sprintf("STATUS=serving %d of %d scale sets; see the log for %s", len(d.notifyUnits)-len(faulty), len(d.cfg.ScaleSets), strings.Join(why, ", and "))
+	}
+	if len(d.notifyUnits) > 0 {
+		status = "READY=1\n" + status
+	}
+	d.notify(status)
 }
 
 // announceStopping tells the service manager the daemon is leaving, so the
 // unit reads as deactivating for as long as a drain takes.
 func (d *daemon) announceStopping(status string) {
-	d.notifyState(true, 0, status)
+	d.notifyMu.Lock()
+	defer d.notifyMu.Unlock()
+	d.notifyStopped = true
+	d.notify("STOPPING=1\nSTATUS=" + status)
 }
 
-func (d *daemon) notifyState(stopping bool, serving int, status string) {
+func (d *daemon) notify(state string) {
 	if d.deps.notify == nil {
 		return
 	}
-	d.notifyMu.Lock()
-	defer d.notifyMu.Unlock()
-	state := "READY=1\nSTATUS=" + status
-	if stopping {
-		d.notifyStopped = true
-		state = "STOPPING=1\nSTATUS=" + status
-	} else if d.notifyStopped || serving < d.notifyServing {
-		return
-	} else if serving == 0 {
-		state = "STATUS=" + status
-	}
-	d.notifyServing = max(d.notifyServing, serving)
 	if err := d.deps.notify(state); err != nil {
 		d.log.Warn("notifying the service manager", "error", err)
 	}

@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -211,19 +213,18 @@ func TestTheLibraryDoesNotRepeatARefusal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newWaitRig(t)
 		group := &scriptedGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}}
-		group.set(errors.New("lock timed out"))
+		group.set(refusedFor(0))
 		log := hclog.New(&hclog.LoggerOptions{Output: r.out})
 		f := newFleet(t, group, Options{Logger: log, Wait: r.Wait})
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		r.Jobs(1)
 		got := make(chan error, 1)
 		go func() {
 			_, err := f.Acquire(ctx, "a")
 			got <- err
 		}()
 
-		eventually(t, "failures of another kind", group.tried(3))
+		eventually(t, "refusals with no wait on", group.tried(3))
 		synctest.Wait()
 		for _, line := range []string{"increasing instances: ", "increasing instances response", "increasing instances failure"} {
 			if n := strings.Count(r.out.String(), line); n < 3 {
@@ -231,6 +232,7 @@ func TestTheLibraryDoesNotRepeatARefusal(t *testing.T) {
 			}
 		}
 
+		r.Jobs(1)
 		group.set(refusedFor(0))
 		eventually(t, "the first refusal", group.tried(1))
 		synctest.Wait()
@@ -241,16 +243,14 @@ func TestTheLibraryDoesNotRepeatARefusal(t *testing.T) {
 			t.Errorf("logged during the wait:\n%s", strings.TrimPrefix(after, before))
 		}
 		r.wantLogged(refusedLine, 1)
-		r.wantLogged(`err="rpc error: code = Unknown desc = admission refused`, 0)
 
 		group.set(errors.New("disk I/O error"))
 		eventually(t, "another failure", group.tried(1))
 		synctest.Wait()
-		if !strings.Contains(r.out.String(), `err="disk I/O error"`) {
-			t.Error("a failure that is not a refusal was dropped")
-		}
+		r.wantLogged(`error="disk I/O error"`, 1)
 
 		group.set(refusedFor(0))
+		time.Sleep(createRetryMin)
 		eventually(t, "the last refusal", group.tried(1))
 		group.set(nil)
 		if err := <-got; err != nil {
@@ -272,4 +272,172 @@ func TestTheScalingLineIsDroppedOnlyDuringAWait(t *testing.T) {
 	r.wantLogged("required scaling change", 1)
 	log.Info("instance update")
 	r.wantLogged("instance update", 1)
+}
+
+const (
+	faultLine        = "[ERROR] scale set cannot create VMs: trying it again: at_least_every=1m0s"
+	otherFaultLine   = "[ERROR] scale set still cannot create VMs, for another reason"
+	faultCreatedLine = "[INFO]  VM created after earlier failures"
+)
+
+// lostDevice is what libvirt says of a device back on its normal driver, for
+// each VM asked for.
+func lostDevice(vms ...string) error {
+	var errs []error
+	for _, vm := range vms {
+		errs = append(errs, fmt.Errorf("starting domain job-%s: Unmanaged PCI device 0000:03:00.0 must be manually detached from the host", vm))
+	}
+	return errors.Join(errs...)
+}
+
+// everySecond asks group for a VM each second and returns after how many
+// seconds the plugin was called.
+func everySecond(t *testing.T, group provider.InstanceGroup, plugin *scriptedGroup, seconds int) []int {
+	t.Helper()
+	var at []int
+	for i := range seconds {
+		plugin.set(plugin.err)
+		if _, err := group.Increase(context.Background(), 1); err == nil || err.Error() != plugin.err.Error() {
+			t.Fatalf("Increase = %v after %ds, want %v", err, i, plugin.err)
+		}
+		if plugin.tries > 0 {
+			at = append(at, i)
+		}
+		time.Sleep(time.Second)
+	}
+	return at
+}
+
+func TestCreatesPauseAfterAFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newWaitRig(t)
+		plugin := &scriptedGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}, err: lostDevice("a1")}
+		group := observedGroup{InstanceGroup: plugin, w: r.Wait}
+		if got, want := everySecond(t, group, plugin, 200), []int{0, 5, 15, 35, 75, 135, 195}; !slices.Equal(got, want) {
+			t.Errorf("the plugin was called after %v s, want %v", got, want)
+		}
+
+		time.Sleep(RetryMax)
+		plugin.set(refusedFor(0))
+		if got, want := everySecond(t, group, plugin, 3), []int{0, 1, 2}; !slices.Equal(got, want) {
+			t.Errorf("the plugin was called after %v s of refusals, want %v", got, want)
+		}
+		plugin.set(lostDevice("a1"))
+		if got, want := everySecond(t, group, plugin, 6), []int{0, 5}; !slices.Equal(got, want) {
+			t.Errorf("after a refusal the plugin was called after %v s, want %v", got, want)
+		}
+
+		time.Sleep(RetryMax)
+		plugin.set(nil)
+		if n, err := group.Increase(context.Background(), 1); n != 1 || err != nil {
+			t.Fatalf("Increase = %d, %v", n, err)
+		}
+		plugin.set(lostDevice("a1"))
+		if got, want := everySecond(t, group, plugin, 6), []int{0, 5}; !slices.Equal(got, want) {
+			t.Errorf("after a create the plugin was called after %v s, want %v", got, want)
+		}
+	})
+}
+
+func TestAFaultIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newWaitRig(t)
+		r.increased(0, lostDevice("a1"))
+		r.increased(0, lostDevice("b2", "c3"))
+		r.increased(0, refusedFor(0))
+		r.increased(0, lostDevice("d4"))
+		r.wantLogged(faultLine, 1)
+		r.wantLogged("must be manually detached", 1)
+		r.wantLogged(otherFaultLine, 0)
+
+		r.increased(0, errors.New("lock timed out"))
+		r.increased(0, errors.New("creates held for 12s after a refusal: lock timed out"))
+		r.wantLogged(otherFaultLine, 1)
+
+		// Fires ForgehandNotServing, not ForgehandHostFull.
+		r.Jobs(1)
+		r.increased(0, lostDevice("a1"))
+		r.wantRefused("after a fault", 0)
+
+		time.Sleep(90 * time.Second)
+		r.increased(1, nil)
+		r.increased(1, nil)
+		r.wantLogged(faultCreatedLine+": after=1m30s", 1)
+		r.wantLogged(faultCreatedLine, 1)
+		r.increased(0, lostDevice("a1"))
+		r.wantLogged(faultLine, 2)
+	})
+}
+
+func TestOnlyACreatedVMEndsAFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newWaitRig(t)
+		var changes atomic.Int32
+		r.Changed = func() {
+			r.Faulty() // takes the lock that increased holds
+			changes.Add(1)
+		}
+		want := func(when string, faulty bool, n int32) {
+			t.Helper()
+			synctest.Wait()
+			if r.Faulty() != faulty || changes.Load() != n {
+				t.Errorf("faulty = %v with %d changes %s, want %v with %d", r.Faulty(), changes.Load(), when, faulty, n)
+			}
+		}
+		r.Jobs(1)
+		r.increased(0, refusedFor(0))
+		want("after a refusal", false, 0)
+		r.increased(0, lostDevice("a1"))
+		r.increased(0, lostDevice("b2"))
+		want("after two faults", true, 1)
+		r.increased(0, refusedFor(0))
+		r.Jobs(0)
+		want("after a refusal and the last job", true, 1)
+		r.increased(1, nil)
+		want("after a create", false, 2)
+	})
+}
+
+func TestTheDaemonsStopIsNoFault(t *testing.T) {
+	r := newWaitRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	group := observedGroup{InstanceGroup: increaseGroup{err: context.Canceled}, w: r.Wait}
+	_, _ = group.Increase(ctx, 1)
+	if r.held() != nil || r.Faulty() || r.out.String() != "" {
+		t.Errorf("held = %v, faulty = %v, logged %q, want nothing", r.held(), r.Faulty(), r.out)
+	}
+}
+
+func TestTheLibraryDoesNotRepeatAFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newWaitRig(t)
+		group := &scriptedGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 4}}
+		group.set(lostDevice("a1"))
+		// No Jobs call, as for the demand of idle_count.
+		f := newFleet(t, group, Options{Logger: hclog.New(&hclog.LoggerOptions{Output: r.out}), Wait: r.Wait})
+		got := make(chan error, 1)
+		go func() {
+			_, err := f.Acquire(context.Background(), "a")
+			got <- err
+		}()
+		eventually(t, "the first fault", group.tried(1))
+		synctest.Wait()
+		r.wantLogged("increasing instances failure", 0)
+		before := r.out.String()
+		time.Sleep(10 * time.Minute)
+		if after := r.out.String(); after != before {
+			t.Errorf("logged after the first fault:\n%s", strings.TrimPrefix(after, before))
+		}
+		if group.tried(16)() || !group.tried(10)() {
+			t.Errorf("the plugin was called %d times in 10 minutes, want about one a minute", group.tries)
+		}
+		group.set(nil)
+		if err := <-got; err != nil {
+			t.Fatal(err)
+		}
+		r.wantLogged(faultCreatedLine, 1)
+		r.wantLogged("increase update", 1)
+		f.Release("a")
+	})
 }

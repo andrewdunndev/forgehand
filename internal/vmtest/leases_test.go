@@ -260,6 +260,10 @@ func TestIdleGuard(t *testing.T) {
 			last = time.Now()
 		}
 		return !strings.HasSuffix(end, " exit=none")
+	}, func() {
+		// Tells a slow guard from a stuck one.
+		out, err := g.try("exec 2>&1; cd /opt/actions-runner; uptime; ps -o pid,ppid,stat,etime,time,args -s \"$(cat runner.pid)\"; tail -n 20 runner.log")
+		t.Logf("the guest after the wait (error: %v):\n%s", err, out)
 	})
 	// The test saw the runner a little after the guard began to count.
 	if alive := last.Sub(listened); alive < guard-wait {
@@ -283,12 +287,16 @@ func TestIdleGuard(t *testing.T) {
 	d.empty()
 }
 
-// await polls until ok, and fails the test when that takes longer than limit.
-func await(t *testing.T, what string, limit, every time.Duration, ok func() bool) {
+// await polls until ok. When that takes longer than limit, it calls late and
+// fails the test.
+func await(t *testing.T, what string, limit, every time.Duration, ok func() bool, late ...func()) {
 	t.Helper()
 	defer logWait(t, what, time.Now())
 	for end := time.Now().Add(limit); !ok(); time.Sleep(every) {
 		if time.Now().After(end) {
+			for _, f := range late {
+				f()
+			}
 			t.Fatalf("waited %s for %s", limit, what)
 		}
 	}
