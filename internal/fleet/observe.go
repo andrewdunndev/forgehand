@@ -115,7 +115,8 @@ func (o *observed) connectFailed(id string) {
 }
 
 // observedGroup wraps an instance group to count the connect-info failures and
-// admission refusals the plugin returns, and to follow the wait for a VM.
+// admission refusals the plugin returns, to follow the wait for a VM and to hold
+// creates after a fault.
 type observedGroup struct {
 	provider.InstanceGroup
 	o *observed
@@ -131,11 +132,17 @@ func (g observedGroup) ConnectInfo(ctx context.Context, id string) (provider.Con
 }
 
 func (g observedGroup) Increase(ctx context.Context, n int) (int, error) {
+	if err := g.w.held(); err != nil {
+		return 0, err
+	}
 	done, err := g.InstanceGroup.Increase(ctx, n)
 	if err != nil {
 		g.o.refused(err)
 	}
-	g.w.increased(done, err)
+	// The daemon's own stop is no fault of the plugin.
+	if err == nil || ctx.Err() == nil {
+		g.w.increased(done, err)
+	}
 	return done, err
 }
 

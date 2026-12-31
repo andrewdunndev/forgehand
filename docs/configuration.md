@@ -177,7 +177,15 @@ use_static_credentials = true
 key_path = "/var/srv/forgehand/.config/forgehand/guest-ssh"
 ```
 
-The key file belongs to the service user with mode 0600. The image must already trust the matching public key for `username`, because the plugin no longer adds one. The risk: whoever has that key can log in to every VM made from the image. [Operations](operations.md#restart) says what is kept on disk.
+The key file belongs to the service user with mode 0600. The image must already trust the matching public key for `username`, because the plugin no longer adds one. To add it to the image from [the recipe](#build-a-guest-image), run this before you copy the image into the pool, with the public key in `guest-ssh.pub`:
+
+```bash
+virt-customize -a golden.qcow2 --ssh-inject runner:file:guest-ssh.pub
+```
+
+You can also boot one VM from a copy of the image and pass the public key as the systemd credential `ssh.authorized_keys.runner`, as the plugin does with its own key. The image keeps the key. Before you use that copy as an image, shut the VM down, empty `/etc/machine-id` and delete `/etc/ssh/ssh_host_*`, or all VMs share them.
+
+The risk: whoever has that key can log in to every VM made from the image. [Operations](operations.md#restart) says what is kept on disk.
 
 ## Hardware
 
@@ -185,5 +193,5 @@ To offer VMs with a virtual TPM or a passed-through PCI device, add a scale set 
 
 - Give each scale set its own `name_prefix`. forgehand refuses one that is used twice, but cannot see a gitlab-runner on the same libvirt, which needs a different one too.
 - With `pci_devices`, set `max_instances` no higher than the number of addresses listed, and list no address in two scale sets.
-- A scale set whose device is not ready does not start, while [the others serve](operations.md#restart). A device that is back on its normal driver after a reboot is enough for that. The plugin's docs say [what the server needs](https://gitlab.com/dunn.dev/fleeting-plugin-libvirt/-/blob/main/docs/configuration.md#pci-devices).
+- A scale set whose device is not ready does not start, while [the others serve](operations.md#restart). A device that is back on its normal driver after a reboot is enough for that. If that happens while the scale set runs, forgehand [goes on trying to create VMs](operations.md#when-the-plugin-cannot-create-vms). The plugin's docs say [what the server needs](https://gitlab.com/dunn.dev/fleeting-plugin-libvirt/-/blob/main/docs/configuration.md#pci-devices).
 - A passed-through device may keep state from one job to the next. Serve trusted repositories only.

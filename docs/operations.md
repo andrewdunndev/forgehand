@@ -25,6 +25,20 @@ fh systemctl --user start forgehand
 
 A VM that never becomes ready is not counted either, whether the plugin cannot create it, it gets no network address or `instance_ready_command` fails. The service then stays active while jobs wait, so watch the [metrics](#metrics).
 
+### When the plugin cannot create VMs
+
+If the plugin of a running scale set fails to create a VM, for example because its PCI device went back to its normal driver, forgehand tries again, first after 5 seconds and in the end every minute. It logs the reason once, and again only if the reason changes:
+
+```
+scale set cannot create VMs: trying it again: at_least_every=1m0s error="..."
+scale set still cannot create VMs, for another reason: error="..."
+VM created after earlier failures: after=12m30s
+```
+
+`systemctl status` shows `serving 1 of 2 scale sets` and names the scale set until it creates a VM again. The service stays active, running jobs go on, and no restart is needed once the cause is fixed. If jobs wait meanwhile, the alert `ForgehandNotServing` fires after about 30 minutes. A [full host](#the-log-while-a-host-is-full) is not such a failure and does not change the status.
+
+### Health checks
+
 Before a VM is handed to a job, its plugin checks its health. An idle VM that fails `failure_threshold` checks in a row is replaced.
 
 ### If the daemon dies
@@ -59,6 +73,8 @@ At start, forgehand retries for a few minutes when GitHub cannot be reached, ans
 If the plugin of one scale set does not start, for example because its PCI device is not ready or a `plugin_config` key is wrong, the others serve without it. forgehand logs the reason as `scale set cannot start` and tries again, first after 5 seconds and in the end every minute. A cause outside the configuration therefore needs no restart once it is fixed; a change to the configuration does. Meanwhile `systemctl status` shows `serving 1 of 2 scale sets` and names the one that is down, and the alert `ForgehandNotServing` fires for that scale set after about 30 minutes.
 
 If no scale set can start, forgehand goes on trying too, but the service does not count as started: `systemctl start` waits, and systemd restarts the daemon every 10 minutes (`TimeoutStartSec`). Read the log if a start hangs. After a mistake in `plugin_config`, correct it and restart the service.
+
+`systemctl stop` ends such a daemon at once, or within `shutdown_timeout` if a try is under way that does not succeed. VMs that an earlier run left, and their jobs, keep running. What the next daemon does with them depends on the SSH key, as described below.
 
 A job queued while its scale set was down can start some minutes after the recovery. GitHub may have given up assigning it, which the log shows as `job completed` with an empty `runner` and `result=canceled`, and offers it again later. Leave it queued.
 
@@ -145,7 +161,7 @@ jobs still wait: the plugin refuses to create a VM for another reason: cause="ad
 VM created after creates were refused: waited=12m30s
 ```
 
-Meanwhile the autoscaler library's lines about each new try are left out. Errors that are not a refusal are always logged. A wait that ends because no job waits any more logs nothing.
+Meanwhile the autoscaler library's lines about each new try are left out. A failure for any other reason has [its own lines](#when-the-plugin-cannot-create-vms). A wait that ends because no job waits any more logs nothing.
 
 ## Verify a release
 

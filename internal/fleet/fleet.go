@@ -57,7 +57,7 @@ type Options struct {
 	// Metrics, when Metrics is set.
 	Name    string
 	Metrics prometheus.Registerer
-	// Wait, when set, follows the waits for a VM that the plugin refuses.
+	// Wait, when set, follows the waits for a VM that the plugin does not create.
 	Wait *Wait
 	// OnLeftover receives the id of an instance from an earlier daemon run
 	// that was rejected and is being deleted, so its GitHub runner can be

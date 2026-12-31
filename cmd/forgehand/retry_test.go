@@ -13,6 +13,8 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/hashicorp/go-hclog"
+	"gitlab.com/gitlab-org/fleeting/fleeting/plugin/fleeting-plugin-dummy"
+	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
 
 	"gitlab.com/dunn.dev/forgehand/internal/config"
 	"gitlab.com/dunn.dev/forgehand/internal/fleet"
@@ -119,6 +121,10 @@ func TestAScaleSetThatCannotStartIsRetriedBesideTheOthers(t *testing.T) {
 
 func TestAnOutdatedStatusIsNotSent(t *testing.T) {
 	r := newBrokenRig(t, testConfig(5), nil)
+	r.d.serving = map[string]*serving{}
+	for _, s := range r.d.cfg.ScaleSets {
+		r.d.serving[s.Name] = &serving{wait: fleet.NewWait(r.d.log, s.Name)}
+	}
 	connected := make(chan struct{})
 	close(connected)
 	units := []*unit{{name: "pci", connected: connected}, {name: "example", connected: connected}}
@@ -307,5 +313,107 @@ func TestAFleetRetriedTooLateIsDiscarded(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// pluginGroup is a plugin that fails to create VMs with err until it is nil.
+type pluginGroup struct {
+	provider.InstanceGroup
+	mu  sync.Mutex
+	err error
+}
+
+func (g *pluginGroup) set(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.err = err
+}
+
+func (g *pluginGroup) Increase(ctx context.Context, n int) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil {
+		return 0, g.err
+	}
+	return g.InstanceGroup.Increase(ctx, n)
+}
+
+// A scale set that loses its device stays started, and the status names it
+// beside one that never started.
+func TestTheStatusNamesAScaleSetThatCannotCreateVMs(t *testing.T) {
+	const (
+		all    = "READY=1\nSTATUS=serving 3 scale sets"
+		down   = "READY=1\nSTATUS=serving 2 of 3 scale sets; see the log for why these cannot start: pci"
+		faulty = "READY=1\nSTATUS=serving 2 of 3 scale sets; see the log for why these cannot create VMs: gpu"
+		both   = "READY=1\nSTATUS=serving 1 of 3 scale sets; see the log for why these cannot start: pci, and why these cannot create VMs: gpu"
+	)
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig(5)
+		gpu := cfg.ScaleSets[0]
+		gpu.Name = "gpu"
+		gpu.Autoscaler.UpdateInterval = config.Duration(time.Second)
+		gpu.Autoscaler.ShutdownDeletionInterval = config.Duration(time.Second)
+		gpu.Autoscaler.UpdateIntervalWhenExpecting = config.Duration(time.Second)
+		gpu.Autoscaler.Policy = []config.Policy{{IdleCount: 1}}
+		cfg.ScaleSets = append(cfg.ScaleSets, gpu)
+		fixed := make(chan struct{})
+		b := newBrokenRig(t, cfg, func(int) error {
+			select {
+			case <-fixed:
+				return nil
+			default:
+				return errors.New("bound to the host's driver")
+			}
+		})
+		group := &pluginGroup{InstanceGroup: &dummy.InstanceGroup{MaxSize: 5}}
+		group.set(errors.New("admission refused for vm-1: no free device"))
+		start := b.d.deps.startFleet
+		b.d.deps.startFleet = func(a config.Autoscaler, o fleet.Options) (fleet.Fleet, error) {
+			if o.Name == "gpu" {
+				return fleet.New(group, a, o)
+			}
+			return start(a, o)
+		}
+		wantLast := func(when, want string) {
+			t.Helper()
+			time.Sleep(2 * time.Minute)
+			synctest.Wait()
+			if notes := b.notified(); len(notes) == 0 || notes[len(notes)-1] != want {
+				t.Errorf("notified %q %s, want %q last", notes, when, want)
+			}
+		}
+		b.start()
+		wantLast("while the host is full", down)
+		group.set(errors.New("Unmanaged PCI device 0000:03:00.0 must be manually detached"))
+		wantLast("with a lost device", both)
+		close(fixed)
+		wantLast("with the other scale set started", faulty)
+		if err, ok := b.result(0); ok {
+			t.Fatalf("run returned (%v)", err)
+		}
+		group.set(nil)
+		wantLast("with the device back", all)
+
+		b.sigs <- syscall.SIGTERM
+		b.wantStopped(30 * time.Second)
+		time.Sleep(2 * time.Second) // for the library's loops, see loopsEnd
+	})
+}
+
+func TestAFaultIsAnnouncedOnlyWhileTheDaemonServes(t *testing.T) {
+	r := newRig(t, testConfig(5))
+	wait := fleet.NewWait(r.d.log, "example")
+	r.d.serving = map[string]*serving{"example": {wait: wait}}
+	r.d.announceCreates()
+	if got := r.notified(); len(got) != 0 {
+		t.Errorf("notified %q before a scale set started, want nothing", got)
+	}
+	connected := make(chan struct{})
+	close(connected)
+	r.d.announceReady(context.Background(), []*unit{{name: "example", connected: connected}})
+	r.d.announceStopping("draining")
+	r.d.announceCreates()
+	if got := r.notified(); !slices.Equal(got, []string{readyNote, drainingNote}) {
+		t.Errorf("notified %q, want no status after STOPPING", got)
 	}
 }
