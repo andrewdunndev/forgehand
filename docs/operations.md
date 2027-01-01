@@ -35,7 +35,7 @@ scale set still cannot create VMs, for another reason: error="..."
 VM created after earlier failures: after=12m30s
 ```
 
-`systemctl status` shows `serving 1 of 2 scale sets` and names the scale set until it creates a VM again. The service stays active, running jobs go on, and no restart is needed once the cause is fixed. If jobs wait meanwhile, the alert `ForgehandNotServing` fires after about 30 minutes. A [full host](#the-log-while-a-host-is-full) is not such a failure and does not change the status.
+`systemctl status` shows `serving 1 of 2 scale sets` and names the scale set until it creates a VM again. With no job waiting, that can be long after the cause is fixed. The service stays active, running jobs go on, and no restart is needed once the cause is fixed. If jobs wait meanwhile, the alert `ForgehandNotServing` fires after about 30 minutes. A [full host](#the-log-while-a-host-is-full) is not such a failure and does not change the status.
 
 ### Health checks
 

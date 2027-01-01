@@ -183,7 +183,11 @@ The key file belongs to the service user with mode 0600. The image must already 
 virt-customize -a golden.qcow2 --ssh-inject runner:file:guest-ssh.pub
 ```
 
-You can also boot one VM from a copy of the image and pass the public key as the systemd credential `ssh.authorized_keys.runner`, as the plugin does with its own key. The image keeps the key. Before you use that copy as an image, shut the VM down, empty `/etc/machine-id` and delete `/etc/ssh/ssh_host_*`, or all VMs share them.
+You can also boot one VM from a copy of the image and pass the public key as the systemd credential `ssh.authorized_keys.runner`, as the plugin does with its own key. The image keeps the key. Then shut the VM down and clean the copy, or all VMs made from it share its machine ID and SSH host keys:
+
+```bash
+virt-sysprep -a copy.qcow2 --operations machine-id,ssh-hostkeys
+```
 
 The risk: whoever has that key can log in to every VM made from the image. [Operations](operations.md#restart) says what is kept on disk.
 

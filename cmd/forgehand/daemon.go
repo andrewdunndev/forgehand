@@ -547,7 +547,7 @@ func (d *daemon) notifyStatus() {
 		why = append(why, "why these cannot start: "+strings.Join(down, ", "))
 	}
 	if len(faulty) > 0 {
-		why = append(why, "why these cannot create VMs: "+strings.Join(faulty, ", "))
+		why = append(why, "why these could not create their last VM: "+strings.Join(faulty, ", "))
 	}
 	status := fmt.Sprintf("STATUS=serving %d scale sets", len(d.notifyUnits))
 	if len(why) > 0 {

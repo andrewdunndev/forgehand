@@ -833,7 +833,7 @@ func (s *Scaler) settled() {
 // resets it, and the wait already was the backoff.
 func (s *Scaler) waitedOut(sl *slot) {
 	if s.terminate(sl, Failed) {
-		s.report(sl, "acquire_timeout", "no instance within instance_acquire_timeout: check the fleeting plugin and host capacity")
+		s.report(sl, "acquire_timeout", "no instance within instance_acquire_timeout: the host is full or the plugin cannot create VMs, see its errors further up")
 	}
 }
 

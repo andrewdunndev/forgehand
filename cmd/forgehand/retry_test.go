@@ -344,8 +344,8 @@ func TestTheStatusNamesAScaleSetThatCannotCreateVMs(t *testing.T) {
 	const (
 		all    = "READY=1\nSTATUS=serving 3 scale sets"
 		down   = "READY=1\nSTATUS=serving 2 of 3 scale sets; see the log for why these cannot start: pci"
-		faulty = "READY=1\nSTATUS=serving 2 of 3 scale sets; see the log for why these cannot create VMs: gpu"
-		both   = "READY=1\nSTATUS=serving 1 of 3 scale sets; see the log for why these cannot start: pci, and why these cannot create VMs: gpu"
+		faulty = "READY=1\nSTATUS=serving 2 of 3 scale sets; see the log for why these could not create their last VM: gpu"
+		both   = "READY=1\nSTATUS=serving 1 of 3 scale sets; see the log for why these cannot start: pci, and why these could not create their last VM: gpu"
 	)
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig(5)
